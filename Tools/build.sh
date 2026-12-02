@@ -15,7 +15,7 @@ flags=(
     -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations
 )
 
-xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox \
+xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox -framework Carbon \
     Sources/main.m Sources/LoopBackground.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
     -o "$app/Contents/MacOS/Loop"
 

@@ -192,12 +192,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.view.wantsLayer = YES;
     self.playButton = IconButton(@"play.fill", @"Phát", self, @selector(togglePlayback));
 
-    self.modeButton = [NSButton buttonWithTitle:@"" image:Icon(@"repeat")
-                                         target:self action:@selector(chooseMode:)];
-    self.modeButton.bezelStyle = NSBezelStyleAccessoryBarAction;
-    self.modeButton.controlSize = NSControlSizeSmall;
-    self.modeButton.imagePosition = NSImageLeading;
-    self.modeButton.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    self.modeButton = IconButton(@"repeat", @"Chế độ phát", self, @selector(chooseMode:));
+    self.modeButton.title = @"";
+    self.modeButton.imagePosition = NSImageOnly;
+    self.modeButton.toolTip = nil;
     self.modeButton.contentTintColor = NSColor.whiteColor;
 
     NSView *spacer = [NSView new];
@@ -302,13 +300,11 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.playButton.enabled = self.tracks.count != 0;
     self.playButton.image = Icon([self.state[@"playing"] boolValue] ? @"pause.fill" : @"play.fill");
     self.playButton.accessibilityLabel = [self.state[@"playing"] boolValue] ? @"Tạm dừng" : @"Phát";
-    self.playButton.toolTip = self.playButton.accessibilityLabel;
+    self.playButton.toolTip = @"⌘⇧1 Phát · ⌘⇧2 Dừng";
 
     LoopRepeatMode mode = [self.state[@"mode"] integerValue];
-    self.modeButton.title = ModeTitle(mode);
     self.modeButton.image = Icon(ModeSymbol(mode));
     self.modeButton.accessibilityLabel = [@"Chế độ phát, " stringByAppendingString:ModeTitle(mode)];
-    self.modeButton.toolTip = @"Chọn chế độ phát";
 
     NSString *message = self.state[@"message"];
     if (!message.length) message = nil;

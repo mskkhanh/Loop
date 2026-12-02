@@ -10,7 +10,7 @@
 @implementation LoopSettings
 
 - (instancetype)initWithSend:(void (^)(NSDictionary *))send {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 430, 326)
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 280)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
@@ -23,39 +23,85 @@
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
 
-    NSTextField *header = [NSTextField labelWithString:@"Chặn widget"];
-    header.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
-    NSTextField *system = [NSTextField labelWithString:@"Cài đặt macOS"];
-    system.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
-    _message = [NSTextField wrappingLabelWithString:@""];
-    _message.textColor = NSColor.secondaryLabelColor;
-    _message.font = [NSFont systemFontOfSize:12];
-    _message.preferredMaxLayoutWidth = 382;
-    _message.hidden = YES;
-
-    NSStackView *content = [NSStackView stackViewWithViews:@[
-        header,
+    NSBox *widgets = [self groupWithRows:@[
         [self widgetRow:@"Lời nhắc" identifier:@"reminders"],
         [self widgetRow:@"Ghi chú" identifier:@"notes"],
         [self widgetRow:@"Nhật ký" identifier:@"journal"],
-        _message,
-        system,
+    ]];
+    NSBox *system = [self groupWithRows:@[
         [self systemRow:@"Siri" action:@selector(openSiri)],
         [self systemRow:@"Screen Time" action:@selector(openScreenTime)],
     ]];
+    _message = [NSTextField wrappingLabelWithString:@""];
+    _message.textColor = NSColor.secondaryLabelColor;
+    _message.font = [NSFont systemFontOfSize:11];
+    _message.preferredMaxLayoutWidth = 328;
+    _message.hidden = YES;
+
+    NSTextField *widgetHeading = [self heading:@"Chặn widget"];
+    NSTextField *systemHeading = [self heading:@"Cài đặt macOS"];
+    NSStackView *content = [NSStackView stackViewWithViews:@[
+        widgetHeading, widgets, systemHeading, system, _message,
+    ]];
     content.orientation = NSUserInterfaceLayoutOrientationVertical;
     content.alignment = NSLayoutAttributeLeading;
-    content.spacing = 12;
+    content.spacing = 6;
+    [content setCustomSpacing:14 afterView:widgets];
     content.translatesAutoresizingMaskIntoConstraints = NO;
     [window.contentView addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
-        [content.topAnchor constraintEqualToAnchor:window.contentView.topAnchor constant:20],
-        [content.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:22],
-        [content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-22],
-        [content.bottomAnchor constraintLessThanOrEqualToAnchor:window.contentView.bottomAnchor constant:-12],
+        [content.topAnchor constraintEqualToAnchor:window.contentView.topAnchor constant:14],
+        [content.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:16],
+        [content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-16],
+        [widgets.widthAnchor constraintEqualToAnchor:content.widthAnchor],
+        [system.widthAnchor constraintEqualToAnchor:content.widthAnchor],
+        [_message.widthAnchor constraintEqualToAnchor:content.widthAnchor],
     ]];
     [window center];
     return self;
+}
+
+- (NSTextField *)heading:(NSString *)name {
+    NSTextField *label = [NSTextField labelWithString:name];
+    label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    label.textColor = NSColor.secondaryLabelColor;
+    return label;
+}
+
+- (NSBox *)groupWithRows:(NSArray<NSStackView *> *)rows {
+    NSBox *box = [NSBox new];
+    box.boxType = NSBoxCustom;
+    box.titlePosition = NSNoTitle;
+    box.borderWidth = 1;
+    box.borderColor = NSColor.separatorColor;
+    box.cornerRadius = 9;
+    box.fillColor = NSColor.controlBackgroundColor;
+    box.contentViewMargins = NSZeroSize;
+
+    NSStackView *stack = [NSStackView new];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [box.contentView addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:box.contentView.leadingAnchor constant:10],
+        [stack.trailingAnchor constraintEqualToAnchor:box.contentView.trailingAnchor constant:-10],
+        [stack.topAnchor constraintEqualToAnchor:box.contentView.topAnchor constant:2],
+        [stack.bottomAnchor constraintEqualToAnchor:box.contentView.bottomAnchor constant:-2],
+    ]];
+    for (NSStackView *row in rows) {
+        if (stack.arrangedSubviews.count) {
+            NSBox *divider = [NSBox new];
+            divider.boxType = NSBoxSeparator;
+            [stack addArrangedSubview:divider];
+            [divider.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+            [divider.heightAnchor constraintEqualToConstant:1].active = YES;
+        }
+        [stack addArrangedSubview:row];
+        [row.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    }
+    return box;
 }
 
 - (NSStackView *)rowWithName:(NSString *)name control:(NSView *)control status:(NSTextField *)status {
@@ -70,12 +116,13 @@
         forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *row = [NSStackView stackViewWithViews:@[labels, spacer, control]];
     row.alignment = NSLayoutAttributeCenterY;
-    [row.widthAnchor constraintEqualToConstant:386].active = YES;
+    [row.heightAnchor constraintGreaterThanOrEqualToConstant:34].active = YES;
     return row;
 }
 
 - (NSStackView *)widgetRow:(NSString *)name identifier:(NSString *)identifier {
     NSSwitch *toggle = [NSSwitch new];
+    toggle.controlSize = NSControlSizeSmall;
     toggle.identifier = identifier;
     toggle.accessibilityLabel = [@"Chặn widget " stringByAppendingString:name];
     toggle.target = self;
@@ -90,7 +137,8 @@
 }
 
 - (NSStackView *)systemRow:(NSString *)name action:(SEL)action {
-    NSButton *button = [NSButton buttonWithTitle:@"Mở Cài đặt" target:self action:action];
+    NSButton *button = [NSButton buttonWithTitle:@"Mở" target:self action:action];
+    button.controlSize = NSControlSizeSmall;
     button.accessibilityLabel = [@"Mở Cài đặt " stringByAppendingString:name];
     return [self rowWithName:name control:button status:nil];
 }
@@ -109,10 +157,11 @@
         BOOL blocked = [widget[@"blocked"] boolValue];
         toggle.enabled = available;
         toggle.state = blocked ? NSControlStateValueOn : NSControlStateValueOff;
-        if (!available) status.stringValue = @"macOS chưa đăng ký widget";
-        else if (!blocked) status.stringValue = @"Cho phép widget";
-        else if ([widget[@"running"] boolValue]) status.stringValue = @"Đã đặt chặn · Tiến trình còn chạy";
-        else status.stringValue = @"Đã chặn";
+        BOOL stillRunning = blocked && [widget[@"running"] boolValue];
+        status.hidden = available && !stillRunning;
+        if (!available) status.stringValue = @"Widget chưa khả dụng";
+        else if (stillRunning) status.stringValue = @"Tiến trình vẫn đang chạy";
+        toggle.accessibilityHelp = status.hidden ? nil : status.stringValue;
     }
     self.message.stringValue = message ?: @"";
     self.message.hidden = !message.length;
