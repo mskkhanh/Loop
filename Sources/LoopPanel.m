@@ -3,6 +3,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "LoopPlayback.h"
 #import "LoopChannel.h"
+#import "LoopSettings.h"
 
 static const CGFloat PanelWidth = 318;
 static const CGFloat RowHeight = 32;
@@ -169,6 +170,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) void (^resize)(NSSize);
 @property (nonatomic, copy) void (^showPicker)(void);
+@property (nonatomic, copy) void (^showSettings)(void);
 @property (nonatomic, strong) TrackTable *table;
 @property (nonatomic, strong) NSScrollView *scroll;
 @property (nonatomic, strong) NSTextField *emptyLabel;
@@ -437,6 +439,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 - (void)showOptions:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
+    NSMenuItem *settings = [menu addItemWithTitle:@"Tiến trình nền…"
+                                        action:@selector(openBackgroundSettings) keyEquivalent:@""];
+    settings.target = self;
+    [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *restore = [menu addItemWithTitle:@"Khôi phục âm nền có sẵn"
                                          action:@selector(restoreSounds) keyEquivalent:@""];
     restore.target = self;
@@ -450,6 +456,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     _showingMenu = YES;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:button];
     _showingMenu = NO;
+}
+
+- (void)openBackgroundSettings {
+    if (self.showSettings) self.showSettings();
 }
 
 - (void)restoreSounds {
@@ -478,11 +488,12 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 - (void)cancelOperation:(id)sender { [NSApp terminate:nil]; }
 @end
 
-@interface LoopPanelApp : NSObject <NSApplicationDelegate>
+@interface LoopPanelApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic) NSRect anchor;
 @property (nonatomic, strong) LoopWindow *window;
 @property (nonatomic, strong) LoopPanel *controller;
 @property (nonatomic, strong) LoopChannel *channel;
+@property (nonatomic, strong, nullable) LoopSettings *settings;
 @property (nonatomic, strong, nullable) NSOpenPanel *picker;
 @property (nonatomic, strong, nullable) id monitor;
 @property (nonatomic, strong, nullable) NSTimer *pointerTimer;
@@ -513,12 +524,18 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.controller.resize = ^(NSSize size) { [weakSelf placeWindow:size]; };
     self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
     self.controller.showPicker = ^{ [weakSelf chooseFile]; };
+    self.controller.showSettings = ^{ [weakSelf showBackgroundSettings]; };
 
     [self.channel receive:^(NSDictionary *state) {
         LoopPanelApp *app = weakSelf;
         if (!app) return;
         if (!state || [state[@"close"] boolValue]) {
             [NSApp terminate:nil];
+            return;
+        }
+        NSArray *widgets = state[@"widgets"];
+        if (widgets) {
+            [app.settings refresh:widgets message:state[@"widgetMessage"]];
             return;
         }
         app.controller.state = state;
@@ -592,6 +609,23 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
                 [NSApp terminate:nil];
             }
         }];
+}
+
+- (void)showBackgroundSettings {
+    __weak LoopChannel *channel = self.channel;
+    self.settings = [[LoopSettings alloc] initWithSend:^(NSDictionary *request) {
+        [channel send:request];
+    }];
+    self.settings.window.delegate = self;
+    [self.window orderOut:nil];
+    if (@available(macOS 14.0, *)) [NSApp activate];
+    else [NSApp activateIgnoringOtherApps:YES];
+    [self.settings showWindow:nil];
+    [self.channel send:@{@"command": @"backgroundSettings"}];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    if (notification.object == self.settings.window) [NSApp terminate:nil];
 }
 
 - (void)chooseFile {

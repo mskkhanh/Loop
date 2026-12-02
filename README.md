@@ -9,6 +9,12 @@ Loop là ứng dụng nghe nhạc trên thanh menu macOS. Bấm vào nốt nhạ
 - Dark Noise, Bright Noise, Night, Ocean và Rain là năm âm nền được tổng hợp riêng cho Loop. Có thể thêm lại âm nền đã xóa bằng menu **…**.
 - Danh sách và chế độ phát được lưu trên máy. Loop phát tệp tại chỗ và không cần kết nối Internet.
 
+## Tiến trình nền
+
+Trong menu **…**, mở **Tiến trình nền** để chặn hoặc cho phép riêng widget Lời nhắc, Ghi chú và Nhật ký. Các mục này mặc định được chặn khi mở Loop. Loop áp dụng lựa chọn cho tài khoản hiện tại và kiểm tra lại trạng thái PlugInKit. macOS có thể giữ một tiến trình widget đã nạp sẵn. Cửa sổ hiển thị điều đó nếu phát hiện được.
+
+Siri và Screen Time mở trang Cài đặt macOS tương ứng.
+
 ## Build
 
 Cần macOS 13 trở lên và Xcode Command Line Tools.

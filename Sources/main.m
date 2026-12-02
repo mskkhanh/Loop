@@ -1,10 +1,12 @@
 #import <AppKit/AppKit.h>
 #import "LoopChannel.h"
+#import "LoopBackground.h"
 #import "LoopPlayback.h"
 
 @interface LoopAgent : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
 @property (nonatomic, strong) LoopPlayback *playback;
+@property (nonatomic, strong) LoopBackground *background;
 @property (nonatomic, strong, nullable) NSTask *panel;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
 @property (nonatomic) BOOL closingPanel;
@@ -15,6 +17,8 @@
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     self.playback = [[LoopPlayback alloc] initWithDefaults:NSUserDefaults.standardUserDefaults
                                                    bundle:NSBundle.mainBundle];
+    self.background = [LoopBackground new];
+    [self.background applyDefaults];
     self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:nil];
@@ -62,7 +66,20 @@
 
 - (void)receiveCommand:(NSDictionary *)request {
     NSString *command = request[@"command"];
-    if ([command isEqual:@"toggle"]) {
+    if ([command isEqual:@"backgroundSettings"]) {
+        __weak LoopChannel *channel = self.channel;
+        [self.background readState:^(NSArray *widgets) {
+            [channel send:@{@"widgets": widgets}];
+        }];
+    } else if ([command isEqual:@"setWidgetBlock"]) {
+        NSString *identifier = request[@"id"];
+        NSNumber *blocked = request[@"blocked"];
+        if (![identifier isKindOfClass:NSString.class] || ![blocked isKindOfClass:NSNumber.class]) return;
+        __weak LoopChannel *channel = self.channel;
+        [self.background setBlocked:blocked.boolValue forWidget:identifier reply:^(NSArray *widgets, BOOL success) {
+            [channel send:@{@"widgets": widgets, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
+        }];
+    } else if ([command isEqual:@"toggle"]) {
         [self.playback togglePlayback];
     } else if ([command isEqual:@"mode"]) {
         NSInteger mode = [request[@"mode"] integerValue];

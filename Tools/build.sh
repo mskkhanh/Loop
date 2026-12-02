@@ -16,11 +16,11 @@ flags=(
 )
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox \
-    Sources/main.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
+    Sources/main.m Sources/LoopBackground.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
     -o "$app/Contents/MacOS/Loop"
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
-    Sources/LoopPanel.m Sources/LoopChannel.m \
+    Sources/LoopPanel.m Sources/LoopSettings.m Sources/LoopChannel.m \
     -o "$menu/Contents/MacOS/Loop Menu"
 
 /usr/bin/strip -x "$app/Contents/MacOS/Loop" "$menu/Contents/MacOS/Loop Menu"
