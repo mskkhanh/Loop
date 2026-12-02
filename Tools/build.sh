@@ -4,18 +4,27 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
 app=".build/Loop.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Sounds"
+menu="$app/Contents/Helpers/Loop Menu.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Sounds" "$menu/Contents/MacOS"
 cp Resources/Info.plist "$app/Contents/Info.plist"
+cp Resources/MenuInfo.plist "$menu/Contents/Info.plist"
 cp Resources/Sounds/*.wav "$app/Contents/Resources/Sounds/"
 
-xcrun clang \
-    -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
-    -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations \
-    -framework Cocoa -framework AudioToolbox -framework UniformTypeIdentifiers \
-    Sources/main.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPanel.m Sources/LoopPlayback.m \
+flags=(
+    -arch arm64 -arch x86_64 -mmacosx-version-min=13.0
+    -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations
+)
+
+xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox \
+    Sources/main.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
     -o "$app/Contents/MacOS/Loop"
 
-/usr/bin/strip -x "$app/Contents/MacOS/Loop"
+xcrun clang "${flags[@]}" -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
+    Sources/LoopPanel.m Sources/LoopChannel.m \
+    -o "$menu/Contents/MacOS/Loop Menu"
+
+/usr/bin/strip -x "$app/Contents/MacOS/Loop" "$menu/Contents/MacOS/Loop Menu"
+/usr/bin/codesign --force --sign - "$menu"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/ditto "$app" Loop.app
 printf '%s\n' "$PWD/Loop.app"

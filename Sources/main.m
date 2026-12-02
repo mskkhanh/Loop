@@ -2,8 +2,6 @@
 #import "LoopChannel.h"
 #import "LoopPlayback.h"
 
-int RunLoopPanel(NSRect anchor);
-
 @interface LoopAgent : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
 @property (nonatomic, strong) LoopPlayback *playback;
@@ -30,7 +28,7 @@ int RunLoopPanel(NSRect anchor);
     __weak LoopAgent *weakSelf = self;
     self.playback.onChange = ^{ [weakSelf sendState]; };
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf showPanel]; });
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.statusItem.button performClick:nil]; });
     }
 }
 
@@ -93,17 +91,17 @@ int RunLoopPanel(NSRect anchor);
 - (void)showPanel {
     if (self.panel.isRunning) return;
 
-    NSStatusBarButton *button = self.statusItem.button;
-    NSRect anchor = [button.window convertRectToScreen:[button convertRect:button.bounds toView:nil]];
-    if (NSIsEmptyRect(anchor)) {
-        NSRect screen = NSScreen.mainScreen.visibleFrame;
-        anchor = NSMakeRect(NSMaxX(screen) - 260, NSMaxY(screen), 24, 24);
+    NSRect anchor = [self panelAnchor];
+    NSURL *app = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Loop Menu.app"];
+    NSURL *executable = [NSBundle bundleWithURL:app].executableURL;
+    if (!executable) {
+        NSLog(@"Loop could not locate its menu helper");
+        return;
     }
 
-    // Keep window and file-picker frameworks out of the resident process.
     NSTask *panel = [NSTask new];
-    panel.executableURL = NSBundle.mainBundle.executableURL;
-    panel.arguments = @[@"--panel", NSStringFromRect(anchor)];
+    panel.executableURL = executable;
+    panel.arguments = @[NSStringFromRect(anchor)];
     NSPipe *commands = [NSPipe pipe];
     NSPipe *updates = [NSPipe pipe];
     panel.standardOutput = commands;
@@ -113,12 +111,16 @@ int RunLoopPanel(NSRect anchor);
                                                       output:updates.fileHandleForWriting];
     __weak LoopAgent *weakSelf = self;
     [channel receive:^(NSDictionary *request) {
-        if (request) [weakSelf receiveCommand:request];
+        if ([request[@"ready"] boolValue]) [weakSelf sendState];
+        else if (request) [weakSelf receiveCommand:request];
     }];
     panel.terminationHandler = ^(NSTask *finished) {
         dispatch_async(dispatch_get_main_queue(), ^{
             LoopAgent *agent = weakSelf;
             if (agent.panel != finished) return;
+            if (finished.terminationStatus != 0) {
+                NSLog(@"Loop menu exited with status %d", finished.terminationStatus);
+            }
             [agent.channel close];
             agent.channel = nil;
             agent.panel = nil;
@@ -126,14 +128,34 @@ int RunLoopPanel(NSRect anchor);
         });
     };
 
-    if (![panel launchAndReturnError:NULL]) {
+    NSError *error = nil;
+    if (![panel launchAndReturnError:&error]) {
+        NSLog(@"Loop could not launch its menu: %@", error);
         [channel close];
         return;
     }
     self.panel = panel;
     self.channel = channel;
     self.closingPanel = NO;
-    [self sendState];
+}
+
+- (NSRect)panelAnchor {
+    NSStatusBarButton *button = self.statusItem.button;
+    NSRect item = [button.window convertRectToScreen:[button convertRect:button.bounds toView:nil]];
+    NSPoint mouse = NSEvent.mouseLocation;
+    CGFloat height = NSStatusBar.systemStatusBar.thickness;
+    // macOS may report an off-screen window for the button when the menu bar auto-hides.
+    for (NSScreen *screen in NSScreen.screens) {
+        NSRect bar = NSMakeRect(NSMinX(screen.frame), NSMaxY(screen.frame) - height - 12,
+                               NSWidth(screen.frame), height + 12);
+        if (NSPointInRect(mouse, bar)) {
+            CGFloat width = MAX(NSWidth(item), 24);
+            return NSMakeRect(mouse.x - width / 2, NSMaxY(screen.frame) - height, width, height);
+        }
+        if (!NSIsEmptyRect(item) && NSIntersectsRect(item, bar)) return item;
+    }
+    NSRect screen = NSScreen.mainScreen.frame;
+    return NSMakeRect(NSMaxX(screen) - 260, NSMaxY(screen) - height, 24, height);
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
@@ -145,13 +167,9 @@ int RunLoopPanel(NSRect anchor);
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc == 3 && strcmp(argv[1], "--panel") == 0) {
-            return RunLoopPanel(NSRectFromString(@(argv[2])));
-        }
-
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        LoopAgent *delegate = [LoopAgent new];
+        __attribute__((objc_precise_lifetime)) LoopAgent *delegate = [LoopAgent new];
         app.delegate = delegate;
         [app run];
     }

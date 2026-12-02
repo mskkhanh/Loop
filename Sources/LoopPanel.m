@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "LoopPlayback.h"
 #import "LoopChannel.h"
@@ -17,8 +18,9 @@ static NSImage *Icon(NSString *name) {
 
 static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL action) {
     NSButton *button = [NSButton buttonWithImage:Icon(symbol) target:target action:action];
-    button.bordered = NO;
-    button.contentTintColor = NSColor.secondaryLabelColor;
+    button.bezelStyle = NSBezelStyleAccessoryBarAction;
+    button.controlSize = NSControlSizeSmall;
+    button.contentTintColor = NSColor.labelColor;
     button.toolTip = label;
     button.accessibilityLabel = label;
     button.translatesAutoresizingMaskIntoConstraints = NO;
@@ -160,11 +162,18 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 - (void)loadView {
     self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, PanelWidth, 220)];
     self.view.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.view.wantsLayer = YES;
+    self.view.layer.backgroundColor = NSColor.blackColor.CGColor;
+    self.view.layer.cornerRadius = 12;
+    self.view.layer.masksToBounds = YES;
+    self.view.layer.borderWidth = 1;
+    self.view.layer.borderColor = [NSColor colorWithWhite:0.24 alpha:1].CGColor;
     self.playButton = IconButton(@"play.fill", @"Phát", self, @selector(togglePlayback));
 
     self.modeButton = [NSButton buttonWithTitle:@"" image:Icon(@"repeat")
                                          target:self action:@selector(chooseMode:)];
-    self.modeButton.bordered = NO;
+    self.modeButton.bezelStyle = NSBezelStyleAccessoryBarAction;
+    self.modeButton.controlSize = NSControlSizeSmall;
     self.modeButton.imagePosition = NSImageLeading;
     self.modeButton.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
     self.modeButton.contentTintColor = NSColor.whiteColor;
@@ -238,6 +247,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         [header.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
         [header.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:4],
         [header.heightAnchor constraintEqualToConstant:36],
+        [self.modeButton.heightAnchor constraintEqualToConstant:28],
         [divider.topAnchor constraintEqualToAnchor:header.bottomAnchor],
         [divider.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
         [divider.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
@@ -407,12 +417,13 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"Loop";
     self.window.level = NSPopUpMenuWindowLevel;
-    self.window.opaque = YES;
-    self.window.backgroundColor = NSColor.blackColor;
+    // The panel is solid black. Clear the window only beyond the rounded corners.
+    self.window.opaque = NO;
+    self.window.backgroundColor = NSColor.clearColor;
     self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    self.window.hasShadow = NO;
+    self.window.hasShadow = YES;
     self.window.hidesOnDeactivate = NO;
-    self.window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
+    self.window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                      NSWindowCollectionBehaviorFullScreenAuxiliary;
 
     __weak LoopPanelApp *weakSelf = self;
@@ -433,12 +444,20 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         app.controller.state = state;
         if (!app.window.contentViewController) {
             app.window.contentViewController = app.controller;
-            [app.window makeKeyAndOrderFront:nil];
+            [app.controller refresh];
+            app.window.initialFirstResponder = app.controller.table;
+            [app presentWindow];
             [app monitorOutsideClicks];
         } else {
             [app.controller refresh];
         }
     }];
+    [self.channel send:@{@"ready": @YES}];
+}
+
+- (void)presentWindow {
+    [self.window orderFrontRegardless];
+    [self.window makeKeyWindow];
 }
 
 - (void)placeWindow:(NSSize)size {
@@ -462,7 +481,11 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         handler:^(NSEvent *event) {
             LoopPanelApp *app = weakSelf;
             if (!app || app.picker || !app.window.isVisible) return;
-            NSPoint screenPoint = NSEvent.mouseLocation;
+            NSPoint screenPoint = event.locationInWindow;
+            if (event.window) {
+                NSRect point = NSMakeRect(screenPoint.x, screenPoint.y, 0, 0);
+                screenPoint = [event.window convertRectToScreen:point].origin;
+            }
             if (!NSPointInRect(screenPoint, app.window.frame) && !NSPointInRect(screenPoint, app.anchor)) {
                 [NSApp terminate:nil];
             }
@@ -493,7 +516,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
             [app.channel send:@{@"command": @"add", @"path": path}];
         }
         app.picker = nil;
-        [app.window makeKeyAndOrderFront:nil];
+        [app presentWindow];
     }];
 }
 
@@ -504,12 +527,15 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 @end
 
-int RunLoopPanel(NSRect anchor) {
-    NSApplication *app = NSApplication.sharedApplication;
-    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    LoopPanelApp *delegate = [LoopPanelApp new];
-    delegate.anchor = anchor;
-    app.delegate = delegate;
-    [app run];
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc != 2) return 1;
+        NSApplication *app = NSApplication.sharedApplication;
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        __attribute__((objc_precise_lifetime)) LoopPanelApp *delegate = [LoopPanelApp new];
+        delegate.anchor = NSRectFromString(@(argv[1]));
+        app.delegate = delegate;
+        [app run];
+    }
     return 0;
 }
