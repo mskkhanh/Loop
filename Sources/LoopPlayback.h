@@ -27,8 +27,6 @@ typedef NS_ENUM(NSInteger, LoopRepeatMode) {
 - (void)removeTrack:(LoopTrack *)track;
 - (void)moveTrack:(LoopTrack *)track beforeTrack:(nullable LoopTrack *)destination;
 - (void)activateTrack:(LoopTrack *)track;
-- (void)playPlayback;
-- (void)stopPlayback;
 - (void)togglePlayback;
 @end
 

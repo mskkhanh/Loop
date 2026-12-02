@@ -5,24 +5,18 @@
 #import "LoopPlayback.h"
 
 static const OSType LoopHotKeySignature = 'Loop';
-
-typedef NS_ENUM(UInt32, LoopHotKeyAction) {
-    LoopHotKeyPlay = 1,
-    LoopHotKeyStop,
-};
+static const UInt32 LoopPlaybackHotKeyID = 1;
 
 static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, void *context) {
     EventHotKeyID hotKey;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
                           sizeof hotKey, NULL, &hotKey) != noErr ||
-        hotKey.signature != LoopHotKeySignature) return eventNotHandledErr;
+        hotKey.signature != LoopHotKeySignature ||
+        hotKey.id != LoopPlaybackHotKeyID) return eventNotHandledErr;
 
     LoopPlayback *playback = (__bridge LoopPlayback *)context;
-    switch (hotKey.id) {
-        case LoopHotKeyPlay: [playback playPlayback]; return noErr;
-        case LoopHotKeyStop: [playback stopPlayback]; return noErr;
-        default: return eventNotHandledErr;
-    }
+    [playback togglePlayback];
+    return noErr;
 }
 
 @interface LoopAgent : NSObject <NSApplicationDelegate>
@@ -36,8 +30,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
 @implementation LoopAgent {
     EventHandlerRef _hotKeyHandler;
-    EventHotKeyRef _playHotKey;
-    EventHotKeyRef _stopHotKey;
+    EventHotKeyRef _playbackHotKey;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -57,14 +50,14 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
     __weak LoopAgent *weakSelf = self;
     self.playback.onChange = ^{ [weakSelf sendState]; };
-    [self registerPlaybackShortcuts];
+    [self registerPlaybackShortcut];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.statusItem.button performClick:nil]; });
     }
 }
 
-- (void)registerPlaybackShortcuts {
-    EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyPressed};
+- (void)registerPlaybackShortcut {
+    EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyReleased};
     EventTargetRef target = GetApplicationEventTarget();
     OSStatus status = InstallEventHandler(target, HandleLoopHotKey, 1, &event,
                                           (__bridge void *)self.playback, &_hotKeyHandler);
@@ -73,13 +66,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         return;
     }
 
-    const UInt32 modifiers = cmdKey | shiftKey;
-    status = RegisterEventHotKey(kVK_ANSI_1, modifiers, (EventHotKeyID){LoopHotKeySignature, LoopHotKeyPlay},
-                                 target, kEventHotKeyExclusive, &_playHotKey);
-    if (status != noErr) NSLog(@"Loop could not register ⌘⇧1 (%d)", (int)status);
-    status = RegisterEventHotKey(kVK_ANSI_2, modifiers, (EventHotKeyID){LoopHotKeySignature, LoopHotKeyStop},
-                                 target, kEventHotKeyExclusive, &_stopHotKey);
-    if (status != noErr) NSLog(@"Loop could not register ⌘⇧2 (%d)", (int)status);
+    EventHotKeyID hotKey = {LoopHotKeySignature, LoopPlaybackHotKeyID};
+    status = RegisterEventHotKey(kVK_ANSI_1, optionKey | cmdKey, hotKey, target,
+                                 kEventHotKeyExclusive, &_playbackHotKey);
+    if (status != noErr) NSLog(@"Loop could not register ⌥⌘1 (%d)", (int)status);
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)application hasVisibleWindows:(BOOL)visible {
@@ -235,8 +225,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
-    if (_playHotKey) UnregisterEventHotKey(_playHotKey);
-    if (_stopHotKey) UnregisterEventHotKey(_stopHotKey);
+    if (_playbackHotKey) UnregisterEventHotKey(_playbackHotKey);
     if (_hotKeyHandler) RemoveEventHandler(_hotKeyHandler);
     [self.channel send:@{@"close": @YES}];
     [self.channel close];

@@ -34,7 +34,6 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
 @property (nonatomic, strong) NSBundle *bundle;
 @property (nonatomic, strong) NSMutableArray<LoopTrack *> *playlist;
 @property (nonatomic, strong, nullable) LoopTrack *currentTrack;
-@property (nonatomic, strong, nullable) LoopTrack *stoppedTrack;
 @property (nonatomic, strong, nullable) LoopAudio *player;
 @property (nonatomic, copy, nullable) NSString *message;
 @end
@@ -151,7 +150,6 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
 - (void)removeTrack:(LoopTrack *)track {
     if (![self.playlist containsObject:track]) return;
     if (track == self.currentTrack) [self clearPlayer];
-    if (track == self.stoppedTrack) self.stoppedTrack = nil;
     [self.playlist removeObjectIdenticalTo:track];
     self.message = nil;
     [self savePlaylist];
@@ -201,7 +199,6 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
     [self clearPlayer];
     self.player = candidate;
     self.currentTrack = track;
-    self.stoppedTrack = nil;
     return YES;
 }
 
@@ -214,33 +211,18 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
     [self notify];
 }
 
-- (void)playPlayback {
-    if (self.isPlaying) return;
+- (void)togglePlayback {
     self.message = nil;
     if (self.player) {
-        if (![self.player play]) self.message = @"Không thể tiếp tục phát bài này.";
-    } else if (self.stoppedTrack || self.playlist.count) {
-        [self activateTrack:self.stoppedTrack ?: self.playlist.firstObject];
+        if (self.isPlaying) {
+            [self.player pause];
+        } else if (![self.player play]) {
+            self.message = @"Không thể tiếp tục phát bài này.";
+        }
+    } else if (self.playlist.count) {
+        [self activateTrack:self.playlist.firstObject];
         return;
     }
-    [self notify];
-}
-
-- (void)stopPlayback {
-    if (!self.player) return;
-    self.stoppedTrack = self.currentTrack;
-    [self clearPlayer];
-    self.message = nil;
-    [self notify];
-}
-
-- (void)togglePlayback {
-    if (!self.isPlaying) {
-        [self playPlayback];
-        return;
-    }
-    self.message = nil;
-    [self.player pause];
     [self notify];
 }
 

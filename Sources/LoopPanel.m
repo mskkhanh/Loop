@@ -300,7 +300,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.playButton.enabled = self.tracks.count != 0;
     self.playButton.image = Icon([self.state[@"playing"] boolValue] ? @"pause.fill" : @"play.fill");
     self.playButton.accessibilityLabel = [self.state[@"playing"] boolValue] ? @"Tạm dừng" : @"Phát";
-    self.playButton.toolTip = @"⌘⇧1 Phát · ⌘⇧2 Dừng";
+    self.playButton.toolTip = @"Phát / Tạm dừng (⌥⌘1)";
 
     LoopRepeatMode mode = [self.state[@"mode"] integerValue];
     self.modeButton.image = Icon(ModeSymbol(mode));
