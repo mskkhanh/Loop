@@ -53,6 +53,13 @@
     }];
 }
 
+- (nullable LoopTrack *)trackWithIdentifier:(NSString *)identifier {
+    for (LoopTrack *track in self.playback.tracks) {
+        if ([track.identifier isEqual:identifier]) return track;
+    }
+    return nil;
+}
+
 - (void)receiveCommand:(NSDictionary *)request {
     NSString *command = request[@"command"];
     if ([command isEqual:@"toggle"]) {
@@ -69,12 +76,18 @@
         [self.playback restoreSounds];
     } else if ([command isEqual:@"quit"]) {
         [NSApp terminate:nil];
-    } else if ([command isEqual:@"play"] || [command isEqual:@"remove"]) {
-        for (LoopTrack *track in self.playback.tracks) {
-            if (![track.identifier isEqual:request[@"id"]]) continue;
-            if ([command isEqual:@"play"]) [self.playback activateTrack:track];
-            else [self.playback removeTrack:track];
-            break;
+    } else if ([command isEqual:@"play"] || [command isEqual:@"remove"] || [command isEqual:@"move"]) {
+        LoopTrack *track = [self trackWithIdentifier:request[@"id"]];
+        if (!track) return;
+
+        if ([command isEqual:@"play"]) {
+            [self.playback activateTrack:track];
+        } else if ([command isEqual:@"remove"]) {
+            [self.playback removeTrack:track];
+        } else {
+            NSString *before = request[@"before"];
+            LoopTrack *destination = before ? [self trackWithIdentifier:before] : nil;
+            if (!before || destination) [self.playback moveTrack:track beforeTrack:destination];
         }
     }
 }

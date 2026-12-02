@@ -156,6 +156,21 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
     [self notify];
 }
 
+- (void)moveTrack:(LoopTrack *)track beforeTrack:(LoopTrack *)destination {
+    NSUInteger sourceIndex = [self.playlist indexOfObjectIdenticalTo:track];
+    NSUInteger insertIndex = destination ? [self.playlist indexOfObjectIdenticalTo:destination] : self.playlist.count;
+    if (sourceIndex == NSNotFound || insertIndex == NSNotFound) return;
+    if (sourceIndex == insertIndex || sourceIndex + 1 == insertIndex) return;
+
+    [self.playlist removeObjectAtIndex:sourceIndex];
+    if (sourceIndex < insertIndex) insertIndex--;
+    [self.playlist insertObject:track atIndex:insertIndex];
+
+    self.message = nil;
+    [self savePlaylist];
+    [self notify];
+}
+
 - (void)setRepeatMode:(LoopRepeatMode)repeatMode {
     _repeatMode = repeatMode;
     self.player.repeats = repeatMode == LoopRepeatTrack;

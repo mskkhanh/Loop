@@ -3,6 +3,7 @@
 Loop là ứng dụng nghe nhạc trên thanh menu macOS. Bấm vào nốt nhạc để mở danh sách phát.
 
 - Bấm **+** để thêm một tệp âm thanh. Rê chuột lên bài rồi bấm **×** để bỏ bài khỏi danh sách. Tệp nhạc gốc vẫn nằm trên máy.
+- Kéo một bài lên hoặc xuống để đổi thứ tự phát. Loop lưu lại thứ tự mới.
 - Bấm vào tên bài để phát. Bấm lại hoặc dùng nút phát ở đầu hộp để tạm dừng hay tiếp tục.
 - Chọn **Phát một lượt**, **Lặp danh sách** hoặc **Lặp từng bài**. Biểu tượng cạnh tên bài cho biết bài đang phát hoặc đang tạm dừng.
 - Dark Noise, Bright Noise, Night, Ocean và Rain là năm âm nền được tổng hợp riêng cho Loop. Có thể thêm lại âm nền đã xóa bằng menu **…**.

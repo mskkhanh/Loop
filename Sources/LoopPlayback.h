@@ -25,6 +25,7 @@ typedef NS_ENUM(NSInteger, LoopRepeatMode) {
 - (void)addAudioAtURL:(NSURL *)url;
 - (void)restoreSounds;
 - (void)removeTrack:(LoopTrack *)track;
+- (void)moveTrack:(LoopTrack *)track beforeTrack:(nullable LoopTrack *)destination;
 - (void)activateTrack:(LoopTrack *)track;
 - (void)togglePlayback;
 @end

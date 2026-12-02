@@ -7,7 +7,7 @@
 static const CGFloat PanelWidth = 318;
 static const CGFloat RowHeight = 32;
 static const CGFloat HeaderHeight = 44;
-static const NSInteger VisibleRows = 8;
+static NSPasteboardType const TrackDragType = @"com.mskkhanh.Loop.playlist-track";
 
 static NSImage *Icon(NSString *name) {
     NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
@@ -178,6 +178,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, strong) NSButton *modeButton;
 @property (nonatomic, copy) NSArray<NSDictionary *> *tracks;
 @property (nonatomic, readonly) BOOL showingMenu;
+@property (nonatomic, readonly) BOOL draggingTrack;
 - (void)refresh;
 @end
 
@@ -227,6 +228,9 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.table.target = self;
     self.table.action = @selector(activateTableRow:);
     self.table.accessibilityLabel = @"Danh sách phát";
+    [self.table registerForDraggedTypes:@[TrackDragType]];
+    [self.table setDraggingSourceOperationMask:NSDragOperationMove forLocal:YES];
+    [self.table setDraggingSourceOperationMask:NSDragOperationNone forLocal:NO];
     __weak LoopPanel *weakSelf = self;
     self.table.removeSelection = ^(NSInteger row) {
         LoopPanel *controller = weakSelf;
@@ -286,7 +290,8 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)refresh {
-    if (!self.isViewLoaded) return;
+    if (!self.isViewLoaded || self.draggingTrack) return;
+    NSUInteger previousCount = self.tracks.count;
     self.tracks = self.state[@"tracks"] ?: @[];
     self.table.allowsEmptySelection = YES;
     [self.table reloadData];
@@ -308,12 +313,60 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.messageLabel.stringValue = message ?: @"";
     self.messageLabel.hidden = message == nil;
     self.messageHeight.constant = message ? 28 : 0;
-    CGFloat rowsHeight = self.tracks.count ? MIN(self.tracks.count, VisibleRows) * RowHeight : 50;
+    CGFloat rowsHeight = self.tracks.count ? self.tracks.count * RowHeight : 50;
     if (self.resize) self.resize(NSMakeSize(PanelWidth, HeaderHeight + rowsHeight + self.messageHeight.constant + 7));
+    if (previousCount > 0 && self.tracks.count > previousCount) {
+        [self.view layoutSubtreeIfNeeded];
+        [self.table scrollRowToVisible:(NSInteger)self.tracks.count - 1];
+    }
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
     return self.tracks.count;
+}
+
+- (id<NSPasteboardWriting>)tableView:(NSTableView *)tableView pasteboardWriterForRow:(NSInteger)row {
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    [item setString:self.tracks[row][@"id"] forType:TrackDragType];
+    return item;
+}
+
+- (void)tableView:(NSTableView *)tableView draggingSession:(NSDraggingSession *)session
+  willBeginAtPoint:(NSPoint)point forRowIndexes:(NSIndexSet *)rows {
+    _draggingTrack = YES;
+}
+
+- (void)tableView:(NSTableView *)tableView draggingSession:(NSDraggingSession *)session
+        endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+    _draggingTrack = NO;
+    [self refresh];
+}
+
+- (NSDragOperation)tableView:(NSTableView *)tableView validateDrop:(id<NSDraggingInfo>)info
+                 proposedRow:(NSInteger)row proposedDropOperation:(NSTableViewDropOperation)operation {
+    if (info.draggingSource != tableView || ![info.draggingPasteboard stringForType:TrackDragType]) {
+        return NSDragOperationNone;
+    }
+    NSInteger end = (NSInteger)self.tracks.count;
+    if (operation == NSTableViewDropOn && row >= 0 && row < end) {
+        NSPoint pointer = [tableView convertPoint:info.draggingLocation fromView:nil];
+        if (pointer.y >= NSMidY([tableView rectOfRow:row])) row++;
+    }
+    [tableView setDropRow:MIN(MAX(row, 0), end) dropOperation:NSTableViewDropAbove];
+    return NSDragOperationMove;
+}
+
+- (BOOL)tableView:(NSTableView *)tableView acceptDrop:(id<NSDraggingInfo>)info
+              row:(NSInteger)row dropOperation:(NSTableViewDropOperation)operation {
+    NSString *identifier = [info.draggingPasteboard stringForType:TrackDragType];
+    NSInteger end = (NSInteger)self.tracks.count;
+    if (info.draggingSource != tableView || !identifier.length || row < 0 || row > end ||
+        operation != NSTableViewDropAbove) return NO;
+
+    NSMutableDictionary *request = [@{@"command": @"move", @"id": identifier} mutableCopy];
+    if (row < end) request[@"before"] = self.tracks[row][@"id"];
+    [self sendCommand:request];
+    return YES;
 }
 
 - (NSTableRowView *)tableView:(NSTableView *)tableView rowViewForRow:(NSInteger)row {
@@ -495,7 +548,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     // This leaves enough room to move from the menu bar icon to the list.
     self.pointerTimer = [NSTimer scheduledTimerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *timer) {
         LoopPanelApp *app = weakSelf;
-        if (!app || app.picker || app.controller.showingMenu || !app.window.isVisible) return;
+        if (!app || app.picker || app.controller.showingMenu || app.controller.draggingTrack || !app.window.isVisible) return;
 
         if (NSPointInRect(NSEvent.mouseLocation, app.window.frame)) {
             app.pointerWasInside = YES;
@@ -516,8 +569,11 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     }
     NSRect bounds = screen.visibleFrame;
     CGFloat x = MIN(NSMaxX(bounds) - size.width - 4, MAX(NSMinX(bounds) + 4, NSMidX(self.anchor) - size.width / 2));
-    CGFloat y = MAX(NSMinY(bounds) + 4, MIN(NSMaxY(bounds), NSMinY(self.anchor) - 3) - size.height);
-    [self.window setFrame:NSMakeRect(x, y, size.width, size.height) display:YES];
+    CGFloat bottom = NSMinY(bounds) + 4;
+    CGFloat top = MIN(NSMaxY(bounds), NSMinY(self.anchor) - 3);
+    if (top - bottom < HeaderHeight + RowHeight + 7) top = NSMaxY(bounds);
+    size.height = MIN(size.height, top - bottom);
+    [self.window setFrame:NSMakeRect(x, top - size.height, size.width, size.height) display:YES];
 }
 
 - (void)monitorOutsideClicks {
@@ -526,7 +582,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
         handler:^(NSEvent *event) {
             LoopPanelApp *app = weakSelf;
-            if (!app || app.picker || app.controller.showingMenu || !app.window.isVisible) return;
+            if (!app || app.picker || app.controller.showingMenu || app.controller.draggingTrack || !app.window.isVisible) return;
             NSPoint screenPoint = event.locationInWindow;
             if (event.window) {
                 NSRect point = NSMakeRect(screenPoint.x, screenPoint.y, 0, 0);
