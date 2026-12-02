@@ -141,6 +141,29 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 @end
 
+@interface LoopSurface : NSView
+@end
+
+@implementation LoopSurface
+
+- (void)viewDidChangeBackingProperties {
+    [super viewDidChangeBackingProperties];
+    self.needsDisplay = YES;
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    const CGFloat radius = 12;
+    const CGFloat pixel = 1.0 / MAX(1.0, self.window.backingScaleFactor);
+    NSRect inner = NSInsetRect(self.bounds, pixel, pixel);
+
+    [[NSColor colorWithSRGBRed:0.22 green:0.22 blue:0.22 alpha:1] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:radius yRadius:radius] fill];
+    [NSColor.blackColor setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:inner xRadius:radius - pixel yRadius:radius - pixel] fill];
+}
+
+@end
+
 @interface LoopPanel : NSViewController <NSTableViewDataSource, NSTableViewDelegate>
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, copy) void (^send)(NSDictionary *);
@@ -154,20 +177,16 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, strong) NSButton *playButton;
 @property (nonatomic, strong) NSButton *modeButton;
 @property (nonatomic, copy) NSArray<NSDictionary *> *tracks;
+@property (nonatomic, readonly) BOOL showingMenu;
 - (void)refresh;
 @end
 
 @implementation LoopPanel
 
 - (void)loadView {
-    self.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, PanelWidth, 220)];
+    self.view = [[LoopSurface alloc] initWithFrame:NSMakeRect(0, 0, PanelWidth, 220)];
     self.view.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.view.wantsLayer = YES;
-    self.view.layer.backgroundColor = NSColor.blackColor.CGColor;
-    self.view.layer.cornerRadius = 12;
-    self.view.layer.masksToBounds = YES;
-    self.view.layer.borderWidth = 1;
-    self.view.layer.borderColor = [NSColor colorWithWhite:0.24 alpha:1].CGColor;
     self.playButton = IconButton(@"play.fill", @"Phát", self, @selector(togglePlayback));
 
     self.modeButton = [NSButton buttonWithTitle:@"" image:Icon(@"repeat")
@@ -356,7 +375,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         item.image = Icon(ModeSymbol(mode));
         [menu addItem:item];
     }
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:sender];
+    [self showMenu:menu fromButton:sender];
 }
 
 - (void)setMode:(NSMenuItem *)sender {
@@ -371,7 +390,13 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit = [menu addItemWithTitle:@"Thoát Loop" action:@selector(quit) keyEquivalent:@"q"];
     quit.target = self;
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:sender];
+    [self showMenu:menu fromButton:sender];
+}
+
+- (void)showMenu:(NSMenu *)menu fromButton:(NSButton *)button {
+    _showingMenu = YES;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:button];
+    _showingMenu = NO;
 }
 
 - (void)restoreSounds {
@@ -407,6 +432,8 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, strong) LoopChannel *channel;
 @property (nonatomic, strong, nullable) NSOpenPanel *picker;
 @property (nonatomic, strong, nullable) id monitor;
+@property (nonatomic, strong, nullable) NSTimer *pointerTimer;
+@property (nonatomic) BOOL pointerWasInside;
 @end
 
 @implementation LoopPanelApp
@@ -421,7 +448,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.window.opaque = NO;
     self.window.backgroundColor = NSColor.clearColor;
     self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    self.window.hasShadow = YES;
+    self.window.hasShadow = NO;
     self.window.hidesOnDeactivate = NO;
     self.window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                      NSWindowCollectionBehaviorFullScreenAuxiliary;
@@ -448,6 +475,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
             app.window.initialFirstResponder = app.controller.table;
             [app presentWindow];
             [app monitorOutsideClicks];
+            [app watchPointer];
         } else {
             [app.controller refresh];
         }
@@ -458,6 +486,24 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 - (void)presentWindow {
     [self.window orderFrontRegardless];
     [self.window makeKeyWindow];
+    self.pointerWasInside = NSPointInRect(NSEvent.mouseLocation, self.window.frame);
+}
+
+- (void)watchPointer {
+    __weak LoopPanelApp *weakSelf = self;
+    // Start closing on mouse exit only after the pointer has actually reached the panel.
+    // This leaves enough room to move from the menu bar icon to the list.
+    self.pointerTimer = [NSTimer scheduledTimerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *timer) {
+        LoopPanelApp *app = weakSelf;
+        if (!app || app.picker || app.controller.showingMenu || !app.window.isVisible) return;
+
+        if (NSPointInRect(NSEvent.mouseLocation, app.window.frame)) {
+            app.pointerWasInside = YES;
+        } else if (app.pointerWasInside) {
+            [NSApp terminate:nil];
+        }
+    }];
+    self.pointerTimer.tolerance = 0.01;
 }
 
 - (void)placeWindow:(NSSize)size {
@@ -480,7 +526,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
         handler:^(NSEvent *event) {
             LoopPanelApp *app = weakSelf;
-            if (!app || app.picker || !app.window.isVisible) return;
+            if (!app || app.picker || app.controller.showingMenu || !app.window.isVisible) return;
             NSPoint screenPoint = event.locationInWindow;
             if (event.window) {
                 NSRect point = NSMakeRect(screenPoint.x, screenPoint.y, 0, 0);
@@ -521,6 +567,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    [self.pointerTimer invalidate];
     if (self.monitor) [NSEvent removeMonitor:self.monitor];
     [self.channel close];
 }
