@@ -10,6 +10,7 @@ typedef NS_ENUM(NSInteger, LoopRepeatMode) {
 
 @interface LoopTrack : NSObject
 @property (nonatomic, copy, readonly) NSString *title;
+@property (nonatomic, copy, readonly) NSString *identifier;
 @end
 
 @interface LoopPlayback : NSObject

@@ -1,5 +1,5 @@
 #import "LoopPlayback.h"
-#import <AVFAudio/AVFAudio.h>
+#import "LoopAudio.h"
 
 static NSString *const PlaylistKey = @"Playlist";
 static NSString *const RepeatModeKey = @"RepeatMode";
@@ -19,15 +19,22 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
 @end
 
 @implementation LoopTrack
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _identifier = NSUUID.UUID.UUIDString;
+    return self;
+}
+
 - (NSString *)title { return self.record[@"title"]; }
 @end
 
-@interface LoopPlayback () <AVAudioPlayerDelegate>
+@interface LoopPlayback ()
 @property (nonatomic, strong) NSUserDefaults *defaults;
 @property (nonatomic, strong) NSBundle *bundle;
 @property (nonatomic, strong) NSMutableArray<LoopTrack *> *playlist;
 @property (nonatomic, strong, nullable) LoopTrack *currentTrack;
-@property (nonatomic, strong, nullable) AVAudioPlayer *player;
+@property (nonatomic, strong, nullable) LoopAudio *player;
 @property (nonatomic, copy, nullable) NSString *message;
 @end
 
@@ -96,8 +103,8 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
         }
     }
 
-    AVAudioPlayer *probe = [[AVAudioPlayer alloc] initWithContentsOfURL:canonical error:NULL];
-    if (probe.duration <= 0) {
+    LoopAudio *probe = [[LoopAudio alloc] initWithURL:canonical];
+    if (!probe) {
         self.message = @"Không đọc được tệp âm thanh này.";
         [self notify];
         return;
@@ -134,7 +141,7 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
 }
 
 - (void)clearPlayer {
-    self.player.delegate = nil;
+    self.player.didFinish = nil;
     [self.player stop];
     self.player = nil;
     self.currentTrack = nil;
@@ -151,7 +158,7 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
 
 - (void)setRepeatMode:(LoopRepeatMode)repeatMode {
     _repeatMode = repeatMode;
-    self.player.numberOfLoops = repeatMode == LoopRepeatTrack ? -1 : 0;
+    self.player.repeats = repeatMode == LoopRepeatTrack;
     [self.defaults setInteger:repeatMode forKey:RepeatModeKey];
     [self notify];
 }
@@ -159,11 +166,14 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
 - (BOOL)startTrack:(LoopTrack *)track {
     NSURL *url = [self urlForTrack:track];
     if (!url) return NO;
-    AVAudioPlayer *candidate = [[AVAudioPlayer alloc] initWithContentsOfURL:url error:NULL];
-    if (candidate.duration <= 0) return NO;
+    LoopAudio *candidate = [[LoopAudio alloc] initWithURL:url];
+    if (!candidate) return NO;
 
-    candidate.numberOfLoops = self.repeatMode == LoopRepeatTrack ? -1 : 0;
-    candidate.delegate = self;
+    candidate.repeats = self.repeatMode == LoopRepeatTrack;
+    __weak LoopPlayback *weakSelf = self;
+    candidate.didFinish = ^(LoopAudio *player, BOOL success) {
+        [weakSelf finishedPlayer:player playingSuccessfully:success];
+    };
     BOOL wasPlaying = self.isPlaying;
     [self.player pause];
     if (![candidate play]) {
@@ -201,7 +211,7 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
     [self notify];
 }
 
-- (void)finishedPlayer:(AVAudioPlayer *)player playingSuccessfully:(BOOL)success {
+- (void)finishedPlayer:(LoopAudio *)player playingSuccessfully:(BOOL)success {
     if (player != self.player) return;
     NSUInteger finished = [self.playlist indexOfObjectIdenticalTo:self.currentTrack];
     [self clearPlayer];
@@ -216,16 +226,6 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
         }
     }
     [self notify];
-}
-
-- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)success {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self finishedPlayer:player playingSuccessfully:success];
-    });
-}
-
-- (void)audioPlayerDecodeErrorDidOccur:(AVAudioPlayer *)player error:(NSError *)error {
-    [self audioPlayerDidFinishPlaying:player successfully:NO];
 }
 
 @end
