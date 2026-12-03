@@ -6,31 +6,36 @@
 
 static const OSType LoopHotKeySignature = 'Loop';
 static const UInt32 LoopPlaybackHotKeyID = 1;
-
-static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, void *context) {
-    EventHotKeyID hotKey;
-    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
-                          sizeof hotKey, NULL, &hotKey) != noErr ||
-        hotKey.signature != LoopHotKeySignature ||
-        hotKey.id != LoopPlaybackHotKeyID) return eventNotHandledErr;
-
-    LoopPlayback *playback = (__bridge LoopPlayback *)context;
-    [playback togglePlayback];
-    return noErr;
-}
+static const UInt32 LoopCaptureHotKeyID = 2;
 
 @interface LoopAgent : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
 @property (nonatomic, strong) LoopPlayback *playback;
 @property (nonatomic, strong) LoopBackground *background;
 @property (nonatomic, strong, nullable) NSTask *panel;
+@property (nonatomic, strong, nullable) NSTask *capture;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
 @property (nonatomic) BOOL closingPanel;
+@property (nonatomic) BOOL capturePending;
+- (void)beginCapture;
 @end
+
+static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, void *context) {
+    EventHotKeyID hotKey;
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL,
+                          sizeof hotKey, NULL, &hotKey) != noErr ||
+        hotKey.signature != LoopHotKeySignature) return eventNotHandledErr;
+    LoopAgent *agent = (__bridge LoopAgent *)context;
+    if (hotKey.id == LoopPlaybackHotKeyID) [agent.playback togglePlayback];
+    else if (hotKey.id == LoopCaptureHotKeyID) [agent beginCapture];
+    else return eventNotHandledErr;
+    return noErr;
+}
 
 @implementation LoopAgent {
     EventHandlerRef _hotKeyHandler;
     EventHotKeyRef _playbackHotKey;
+    EventHotKeyRef _captureHotKey;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -50,17 +55,17 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
     __weak LoopAgent *weakSelf = self;
     self.playback.onChange = ^{ [weakSelf sendState]; };
-    [self registerPlaybackShortcut];
+    [self registerShortcuts];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.statusItem.button performClick:nil]; });
     }
 }
 
-- (void)registerPlaybackShortcut {
+- (void)registerShortcuts {
     EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyReleased};
     EventTargetRef target = GetApplicationEventTarget();
     OSStatus status = InstallEventHandler(target, HandleLoopHotKey, 1, &event,
-                                          (__bridge void *)self.playback, &_hotKeyHandler);
+                                          (__bridge void *)self, &_hotKeyHandler);
     if (status != noErr) {
         NSLog(@"Loop could not install playback shortcut handler (%d)", (int)status);
         return;
@@ -70,6 +75,47 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     status = RegisterEventHotKey(kVK_ANSI_1, optionKey | cmdKey, hotKey, target,
                                  kEventHotKeyExclusive, &_playbackHotKey);
     if (status != noErr) NSLog(@"Loop could not register ⌥⌘1 (%d)", (int)status);
+    if (![self registerCaptureShortcut]) {
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
+            selector:@selector(applicationExited:) name:NSWorkspaceDidTerminateApplicationNotification object:nil];
+    }
+}
+
+- (BOOL)registerCaptureShortcut {
+    if (_captureHotKey) return YES;
+    if (!_hotKeyHandler) return NO;
+    EventHotKeyID hotKey = {LoopHotKeySignature, LoopCaptureHotKeyID};
+    return RegisterEventHotKey(kVK_ANSI_Z, controlKey, hotKey, GetApplicationEventTarget(),
+                               kEventHotKeyExclusive, &_captureHotKey) == noErr;
+}
+
+- (void)applicationExited:(NSNotification *)notification {
+    if ([self registerCaptureShortcut]) {
+        [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self
+            name:NSWorkspaceDidTerminateApplicationNotification object:nil];
+    }
+}
+
+- (void)beginCapture {
+    if (self.capture.isRunning) return;
+    if (self.panel.isRunning) {
+        self.capturePending = YES;
+        self.closingPanel = YES;
+        [self.channel send:@{@"close": @YES}];
+        return;
+    }
+    self.capturePending = NO;
+    NSURL *url = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Loop Capture.app"];
+    NSURL *executable = [NSBundle bundleWithURL:url].executableURL;
+    if (!executable) {
+        NSLog(@"Loop could not locate its screenshot helper");
+        return;
+    }
+    NSTask *task = [NSTask new];
+    task.executableURL = executable;
+    NSError *error = nil;
+    if ([task launchAndReturnError:&error]) self.capture = task;
+    else NSLog(@"Loop could not start a screenshot: %@", error);
 }
 
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)application hasVisibleWindows:(BOOL)visible {
@@ -115,6 +161,8 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         [self.background setBlocked:blocked.boolValue forWidget:identifier reply:^(NSArray *widgets, BOOL success) {
             [channel send:@{@"widgets": widgets, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
         }];
+    } else if ([command isEqual:@"capture"]) {
+        [self beginCapture];
     } else if ([command isEqual:@"toggle"]) {
         [self.playback togglePlayback];
     } else if ([command isEqual:@"mode"]) {
@@ -155,7 +203,8 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)showPanel {
-    if (self.panel.isRunning) return;
+    if (self.panel.isRunning || self.capture.isRunning) return;
+    [self applicationExited:nil];
 
     NSRect anchor = [self panelAnchor];
     NSURL *app = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Loop Menu.app"];
@@ -191,6 +240,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             agent.channel = nil;
             agent.panel = nil;
             agent.closingPanel = NO;
+            if (agent.capturePending) [agent beginCapture];
         });
     };
 
@@ -226,7 +276,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     if (_playbackHotKey) UnregisterEventHotKey(_playbackHotKey);
+    if (_captureHotKey) UnregisterEventHotKey(_captureHotKey);
     if (_hotKeyHandler) RemoveEventHandler(_hotKeyHandler);
+    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    if (self.capture.isRunning) [self.capture terminate];
     [self.channel send:@{@"close": @YES}];
     [self.channel close];
 }

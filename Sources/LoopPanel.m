@@ -435,6 +435,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 - (void)showOptions:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
+    NSMenuItem *capture = [menu addItemWithTitle:@"Chụp màn hình…"
+                                       action:@selector(startCapture) keyEquivalent:@""];
+    capture.image = Icon(@"viewfinder");
+    capture.target = self;
     NSMenuItem *settings = [menu addItemWithTitle:@"Tiến trình nền…"
                                         action:@selector(openBackgroundSettings) keyEquivalent:@""];
     settings.target = self;
@@ -456,6 +460,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 - (void)openBackgroundSettings {
     if (self.showSettings) self.showSettings();
+}
+
+- (void)startCapture {
+    [self sendCommand:@{@"command": @"capture"}];
 }
 
 - (void)restoreSounds {

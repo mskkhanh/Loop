@@ -10,6 +10,13 @@ Loop là ứng dụng nghe nhạc trên thanh menu macOS. Bấm vào nốt nhạ
 - Dark Noise, Bright Noise, Night, Ocean và Rain là năm âm nền được tổng hợp riêng cho Loop. Có thể thêm lại âm nền đã xóa bằng menu **…**.
 - Danh sách và chế độ phát được lưu trên máy. Loop phát tệp tại chỗ và không cần kết nối Internet.
 
+## Chụp màn hình
+
+- Bấm **Ctrl + Z** hoặc mở **… → Chụp màn hình**. Lần đầu dùng, cấp quyền ghi màn hình trong Cài đặt macOS.
+- Kéo để chọn vùng trên một màn hình, hoặc rê chuột lên cửa sổ rồi bấm để chụp cửa sổ. Kích thước hiển thị theo pixel.
+- Dùng **1** hoặc nút mũi tên, rồi kéo từ điểm đầu đến điểm cuối để vẽ mũi tên màu cam. Nút **A** chèn chữ, nút lưới tạo mosaic.
+- Bấm **Enter** để sao chép ảnh PNG hoặc **⌘ Enter** để lưu PNG vào Downloads. Hai nút cuối thanh công cụ cũng thực hiện các thao tác đó. **Esc** đóng chế độ chụp.
+
 ## Tiến trình nền
 
 Trong menu **…**, mở **Tiến trình nền** để chặn hoặc cho phép riêng widget Lời nhắc, Ghi chú và Nhật ký. Các mục này mặc định được chặn khi mở Loop. Loop áp dụng lựa chọn cho tài khoản hiện tại và kiểm tra lại trạng thái PlugInKit. macOS có thể giữ một tiến trình widget đã nạp sẵn. Cửa sổ hiển thị điều đó nếu phát hiện được.
