@@ -4,8 +4,12 @@
 
 typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic };
 
-static NSColor *ArrowColor(void) {
+static NSColor *AnnotationOrange(void) {
     return [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];
+}
+
+static NSFont *AnnotationFont(void) {
+    return [NSFont systemFontOfSize:21 weight:NSFontWeightRegular];
 }
 
 static NSRect DragRect(NSPoint a, NSPoint b) {
@@ -35,24 +39,21 @@ static void Paint(NSBitmapImageRep *image, NSRect frame, NSImageInterpolation in
         fraction:1 respectFlipped:YES hints:@{NSImageHintInterpolation: @(interpolation)}];
 }
 
-static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect selection) {
-    NSBitmapImageRep *patch = Crop(source, PixelRect(region, selection, source));
-    if (!patch) return nil;
-    size_t width = MAX(1, (size_t)ceil(region.size.width / 12));
-    size_t height = MAX(1, (size_t)ceil(region.size.height / 12));
-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef context = CGBitmapContextCreate(NULL, width, height, 8, 0, space,
-        (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
-    CGColorSpaceRelease(space);
-    if (!context) return nil;
-    CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
-    CGContextDrawImage(context, CGRectMake(0, 0, width, height), patch.CGImage);
-    CGImageRef image = CGBitmapContextCreateImage(context);
-    CGContextRelease(context);
-    if (!image) return nil;
-    NSBitmapImageRep *pixels = [[NSBitmapImageRep alloc] initWithCGImage:image];
-    CGImageRelease(image);
-    return pixels;
+static NSBitmapImageRep *Mosaic(NSRect region) {
+    if (NSIsEmptyRect(region)) return nil;
+    NSInteger width = (NSInteger)ceil(region.size.width / 7);
+    NSInteger height = (NSInteger)ceil(region.size.height / 7);
+    NSBitmapImageRep *tiles = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:1 hasAlpha:NO
+        isPlanar:NO colorSpaceName:NSCalibratedWhiteColorSpace bytesPerRow:0 bitsPerPixel:0];
+    if (!tiles) return nil;
+
+    // Generate opaque tiles independently of the screenshot to remove the original shapes.
+    uint8_t *bytes = tiles.bitmapData;
+    size_t count = (size_t)tiles.bytesPerRow * height;
+    arc4random_buf(bytes, count);
+    for (size_t i = 0; i < count; i++) bytes[i] = 49 + bytes[i] / 6;
+    return tiles;
 }
 
 @interface CaptureMark : NSObject
@@ -68,10 +69,10 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
 - (void)paint {
     if (self.tool == CaptureText) {
         [self.text drawAtPoint:self.start withAttributes:@{
-            NSFontAttributeName: [NSFont systemFontOfSize:21 weight:NSFontWeightSemibold],
-            NSForegroundColorAttributeName: NSColor.whiteColor,
+            NSFontAttributeName: AnnotationFont(),
+            NSForegroundColorAttributeName: AnnotationOrange(),
             NSStrokeColorAttributeName: NSColor.blackColor,
-            NSStrokeWidthAttributeName: @(-4)
+            NSStrokeWidthAttributeName: @(-2)
         }];
         return;
     }
@@ -97,7 +98,7 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
     shaft.lineCapStyle = NSLineCapStyleRound;
     [shaft moveToPoint:self.start];
     [shaft lineToPoint:base];
-    [ArrowColor() set];
+    [AnnotationOrange() set];
     [shaft stroke];
     NSBezierPath *tip = [NSBezierPath bezierPath];
     [tip moveToPoint:self.end];
@@ -144,11 +145,15 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
             [self.canvas exportToDownloads:(event.modifierFlags & NSEventModifierFlagCommand) != 0];
             return;
         }
-        if (!self.canvas.field && self.canvas.image && event.keyCode == 18 &&
+        if (!self.canvas.field && self.canvas.toolbar &&
             !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
                                      NSEventModifierFlagOption | NSEventModifierFlagShift))) {
-            [self.canvas chooseTool:CaptureArrow];
-            return;
+            NSString *characters = event.charactersIgnoringModifiers;
+            unichar key = characters.length == 1 ? [characters characterAtIndex:0] : 0;
+            if (key >= '1' && key <= '3') {
+                [self.canvas chooseTool:(CaptureTool)(key - '1')];
+                return;
+            }
         }
     }
     [super sendEvent:event];
@@ -217,6 +222,8 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
     if (!self.image) {
         self.down = point;
         self.selecting = YES;
+        self.hover = NSMakeRect(point.x, point.y, 0, 0);
+        self.needsDisplay = YES;
         return;
     }
     if (self.preparingWindow) return;
@@ -234,7 +241,11 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
 
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint point = [self pointForEvent:event];
-    if (self.selecting) self.hover = NSIntersectionRect(self.bounds, DragRect(self.down, point));
+    if (self.selecting) {
+        NSPoint edge = NSMakePoint(MAX(NSMinX(self.bounds), MIN(point.x, NSMaxX(self.bounds))),
+                                   MAX(NSMinY(self.bounds), MIN(point.y, NSMaxY(self.bounds))));
+        self.hover = DragRect(self.down, edge);
+    }
     if (self.draft) {
         self.draft.end = NSMakePoint(MAX(NSMinX(self.selection), MIN(point.x, NSMaxX(self.selection))),
                                     MAX(NSMinY(self.selection), MIN(point.y, NSMaxY(self.selection))));
@@ -250,7 +261,10 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
             [self windowAtPoint:point] : nil;
         NSRect rect = window ? [self rectForWindow:window] :
             NSIntersectionRect(self.bounds, DragRect(self.down, point));
-        if (rect.size.width < 2 || rect.size.height < 2) return;
+        if (rect.size.width < 2 || rect.size.height < 2) {
+            [self mouseMoved:event];
+            return;
+        }
         self.image = Crop(self.screenImage, PixelRect(rect, self.bounds, self.screenImage));
         if (!self.image) return;
         self.selection = rect;
@@ -264,7 +278,7 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
         self.draft = nil;
         if (mark.tool == CaptureMosaic) {
             NSRect rect = DragRect(mark.start, mark.end);
-            mark.pixels = Mosaic(self.image, rect, self.selection);
+            mark.pixels = Mosaic(rect);
             if (mark.pixels) [self.marks addObject:mark];
         } else if (hypot(mark.end.x - mark.start.x, mark.end.y - mark.start.y) > 2) {
             [self.marks addObject:mark];
@@ -294,7 +308,8 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
     point.x = MIN(point.x, NSMaxX(self.selection) - width);
     point.y = MIN(point.y, NSMaxY(self.selection) - height);
     self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(point.x, point.y, width, height)];
-    self.field.font = [NSFont systemFontOfSize:18 weight:NSFontWeightSemibold];
+    self.field.font = AnnotationFont();
+    self.field.textColor = AnnotationOrange();
     self.field.placeholderString = @"Nhập chữ";
     self.field.accessibilityLabel = @"Chữ trên ảnh";
     self.field.delegate = self;
@@ -335,7 +350,7 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
 - (void)showToolbar {
     if (self.toolbar) return;
     NSArray *symbols = @[@"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
-    NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ", @"Mosaic", @"Sao chép (Enter)", @"Lưu vào Downloads (⌘ Enter)"];
+    NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)", @"Sao chép (Enter)", @"Lưu vào Downloads (⌘ Enter)"];
     NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)symbols.count; i++) {
         NSImage *icon = i == CaptureText ? nil :
@@ -345,7 +360,7 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
         button.bezelStyle = NSBezelStyleAccessoryBarAction;
         button.tag = i < 3 ? i : 2 - i;
         if (i < 3) [button setButtonType:NSButtonTypeOnOff];
-        button.contentTintColor = i == CaptureArrow ? ArrowColor() : NSColor.whiteColor;
+        button.contentTintColor = i == CaptureArrow ? AnnotationOrange() : NSColor.whiteColor;
         button.toolTip = labels[i];
         button.accessibilityLabel = labels[i];
         [button.widthAnchor constraintEqualToConstant:28].active = YES;
@@ -383,33 +398,56 @@ static NSBitmapImageRep *Mosaic(NSBitmapImageRep *source, NSRect region, NSRect 
     [NSGraphicsContext restoreGraphicsState];
 }
 
+- (NSString *)dimensionsForRect:(NSRect)rect {
+    if (self.image) {
+        return [NSString stringWithFormat:@"%ld × %ld px", self.image.pixelsWide, self.image.pixelsHigh];
+    }
+    NSSize size = PixelRect(rect, self.bounds, self.screenImage).size;
+    if (NSIsEmptyRect(rect)) {
+        size.width = round(rect.size.width * self.screenImage.pixelsWide / self.bounds.size.width);
+        size.height = round(rect.size.height * self.screenImage.pixelsHigh / self.bounds.size.height);
+    }
+    return [NSString stringWithFormat:@"%.0f × %.0f px", size.width, size.height];
+}
+
+- (void)paintDimensionsForRect:(NSRect)rect {
+    NSString *text = [self dimensionsForRect:rect];
+    NSDictionary *attributes = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:10
+        weight:NSFontWeightMedium], NSForegroundColorAttributeName:AnnotationOrange()};
+    NSSize size = [text sizeWithAttributes:attributes];
+    CGFloat width = size.width + 10, height = size.height + 4;
+    CGFloat x = MAX(3, MIN(NSMinX(rect), NSMaxX(self.bounds) - width - 3));
+    CGFloat y = NSMinY(rect) - height - 4;
+    if (y < 3) y = NSMinY(rect) + 4;
+    y = MAX(3, MIN(y, NSMaxY(self.bounds) - height - 3));
+    NSRect badge = NSMakeRect(x, y, width, height);
+    [[NSColor colorWithWhite:0.08 alpha:0.96] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:badge xRadius:4 yRadius:4] fill];
+    [text drawAtPoint:NSMakePoint(x + 5, y + 2) withAttributes:attributes];
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     Paint(self.screenImage, self.bounds, NSImageInterpolationHigh);
     [[NSColor colorWithWhite:0 alpha:0.47] setFill];
     NSRectFillUsingOperation(self.bounds, NSCompositingOperationSourceOver);
 
     NSRect rect = self.image ? self.selection : self.hover;
-    if (NSIsEmptyRect(rect)) return;
-    if (self.image) [self paintSelection];
-    else {
-        [NSGraphicsContext saveGraphicsState];
-        [NSBezierPath clipRect:rect];
-        Paint(self.screenImage, self.bounds, NSImageInterpolationHigh);
-        [NSGraphicsContext restoreGraphicsState];
+    if (!NSIsEmptyRect(rect)) {
+        if (self.image) [self paintSelection];
+        else {
+            [NSGraphicsContext saveGraphicsState];
+            [NSBezierPath clipRect:rect];
+            Paint(self.screenImage, self.bounds, NSImageInterpolationHigh);
+            [NSGraphicsContext restoreGraphicsState];
+        }
+        CGFloat line = 1 / MAX(1, self.window.backingScaleFactor);
+        NSRect aligned = [self backingAlignedRect:rect options:NSAlignAllEdgesNearest];
+        NSBezierPath *border = [NSBezierPath bezierPathWithRect:NSInsetRect(aligned, line / 2, line / 2)];
+        border.lineWidth = line;
+        [[NSColor colorWithSRGBRed:0.25 green:0.9 blue:0.43 alpha:1] setStroke];
+        [border stroke];
     }
-    [NSColor.whiteColor setStroke];
-    [NSBezierPath strokeRect:NSInsetRect(rect, 0.5, 0.5)];
-    if (self.image) {
-        NSString *dimensions = [NSString stringWithFormat:@"%ld × %ld px", self.image.pixelsWide, self.image.pixelsHigh];
-        NSDictionary *attributes = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:12
-            weight:NSFontWeightMedium], NSForegroundColorAttributeName:NSColor.whiteColor};
-        NSSize size = [dimensions sizeWithAttributes:attributes];
-        CGFloat y = NSMinY(rect) >= 26 ? NSMinY(rect) - 25 : NSMinY(rect) + 6;
-        NSRect pill = NSMakeRect(NSMinX(rect), y, size.width + 14, size.height + 6);
-        [[NSColor colorWithWhite:0.08 alpha:0.96] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:pill xRadius:5 yRadius:5] fill];
-        [dimensions drawAtPoint:NSMakePoint(pill.origin.x + 7, pill.origin.y + 3) withAttributes:attributes];
-    }
+    if (self.selecting || !NSIsEmptyRect(rect)) [self paintDimensionsForRect:rect];
 }
 
 - (NSData *)renderPNG {
