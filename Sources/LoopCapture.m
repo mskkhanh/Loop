@@ -3,6 +3,7 @@
 #import "LoopCaptureSource.h"
 
 typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic };
+typedef NS_ENUM(NSInteger, CaptureEdit) { CaptureEditNone, CaptureEditText, CaptureEditTail, CaptureEditTip };
 
 static NSColor *AnnotationOrange(void) {
     return [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];
@@ -14,6 +15,11 @@ static NSFont *AnnotationFont(void) {
 
 static NSRect DragRect(NSPoint a, NSPoint b) {
     return NSMakeRect(MIN(a.x, b.x), MIN(a.y, b.y), fabs(a.x - b.x), fabs(a.y - b.y));
+}
+
+static NSPoint ClampPoint(NSPoint point, NSRect rect) {
+    return NSMakePoint(MAX(NSMinX(rect), MIN(point.x, NSMaxX(rect))),
+                       MAX(NSMinY(rect), MIN(point.y, NSMaxY(rect))));
 }
 
 static NSRect PixelRect(NSRect rect, NSRect frame, NSBitmapImageRep *bitmap) {
@@ -41,8 +47,8 @@ static void Paint(NSBitmapImageRep *image, NSRect frame, NSImageInterpolation in
 
 static NSBitmapImageRep *Mosaic(NSRect region) {
     if (NSIsEmptyRect(region)) return nil;
-    NSInteger width = (NSInteger)ceil(region.size.width / 7);
-    NSInteger height = (NSInteger)ceil(region.size.height / 7);
+    NSInteger width = (NSInteger)ceil(region.size.width / 4);
+    NSInteger height = (NSInteger)ceil(region.size.height / 4);
     NSBitmapImageRep *tiles = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
         pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:1 hasAlpha:NO
         isPlanar:NO colorSpaceName:NSCalibratedWhiteColorSpace bytesPerRow:0 bitsPerPixel:0];
@@ -62,10 +68,24 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property NSPoint end;
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic, strong) NSBitmapImageRep *pixels;
+- (CaptureEdit)editAtPoint:(NSPoint)point;
 - (void)paint;
 @end
 
 @implementation CaptureMark
+- (CaptureEdit)editAtPoint:(NSPoint)point {
+    if (self.tool == CaptureText) {
+        NSSize size = [self.text sizeWithAttributes:@{NSFontAttributeName:AnnotationFont()}];
+        NSRect bounds = {self.start, size};
+        return NSPointInRect(point, NSInsetRect(bounds, -3, -2)) ? CaptureEditText : CaptureEditNone;
+    }
+    if (self.tool != CaptureArrow) return CaptureEditNone;
+    CGFloat tailDistance = hypot(point.x - self.start.x, point.y - self.start.y);
+    CGFloat tipDistance = hypot(point.x - self.end.x, point.y - self.end.y);
+    if (MIN(tailDistance, tipDistance) > 9) return CaptureEditNone;
+    return tailDistance < tipDistance ? CaptureEditTail : CaptureEditTip;
+}
+
 - (void)paint {
     if (self.tool == CaptureText) {
         [self.text drawAtPoint:self.start withAttributes:@{
@@ -127,11 +147,17 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property CaptureTool tool;
 @property (nonatomic, strong) NSMutableArray<CaptureMark *> *marks;
 @property (nonatomic, strong) CaptureMark *draft;
+@property (nonatomic, strong) CaptureMark *selectedMark;
+@property CaptureEdit editing;
+@property NSPoint originalStart;
+@property NSPoint originalEnd;
+@property (nonatomic, strong) NSUndoManager *annotationHistory;
 @property (nonatomic, strong) NSBox *toolbar;
 @property (nonatomic, strong) NSTextField *field;
 @property (nonatomic, copy) void (^didSelect)(CaptureCanvas *, CGWindowID);
 - (void)useWindowImage:(NSBitmapImageRep *)image;
 - (void)chooseTool:(CaptureTool)tool;
+- (void)undoAnnotation;
 - (void)exportToDownloads:(BOOL)save;
 @end
 
@@ -145,10 +171,14 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
             [self.canvas exportToDownloads:(event.modifierFlags & NSEventModifierFlagCommand) != 0];
             return;
         }
-        if (!self.canvas.field && self.canvas.toolbar &&
-            !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
-                                     NSEventModifierFlagOption | NSEventModifierFlagShift))) {
-            NSString *characters = event.charactersIgnoringModifiers;
+        NSString *characters = event.charactersIgnoringModifiers;
+        NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
+            NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
+        if ([characters.lowercaseString isEqualToString:@"z"] && modifiers == NSEventModifierFlagCommand) {
+            [self.canvas undoAnnotation];
+            return;
+        }
+        if (!self.canvas.field && self.canvas.toolbar && !modifiers) {
             unichar key = characters.length == 1 ? [characters characterAtIndex:0] : 0;
             if (key >= '1' && key <= '3') {
                 [self.canvas chooseTool:(CaptureTool)(key - '1')];
@@ -228,7 +258,19 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     }
     if (self.preparingWindow) return;
     [self commitText];
+    self.selectedMark = nil;
+    self.needsDisplay = YES;
     if (!NSPointInRect(point, self.selection)) return;
+    for (CaptureMark *mark in self.marks.reverseObjectEnumerator) {
+        CaptureEdit edit = [mark editAtPoint:point];
+        if (edit == CaptureEditNone) continue;
+        self.selectedMark = mark;
+        self.editing = edit;
+        self.originalStart = mark.start;
+        self.originalEnd = mark.end;
+        self.down = point;
+        return;
+    }
     if (self.tool == CaptureText) {
         [self startTextAtPoint:point];
         return;
@@ -242,14 +284,16 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint point = [self pointForEvent:event];
     if (self.selecting) {
-        NSPoint edge = NSMakePoint(MAX(NSMinX(self.bounds), MIN(point.x, NSMaxX(self.bounds))),
-                                   MAX(NSMinY(self.bounds), MIN(point.y, NSMaxY(self.bounds))));
-        self.hover = DragRect(self.down, edge);
+        self.hover = DragRect(self.down, ClampPoint(point, self.bounds));
+    } else if (self.editing != CaptureEditNone) {
+        BOOL tip = self.editing == CaptureEditTip;
+        NSPoint origin = tip ? self.originalEnd : self.originalStart;
+        NSPoint position = NSMakePoint(origin.x + point.x - self.down.x, origin.y + point.y - self.down.y);
+        position = ClampPoint(position, self.selection);
+        if (tip) self.selectedMark.end = position;
+        else self.selectedMark.start = position;
     }
-    if (self.draft) {
-        self.draft.end = NSMakePoint(MAX(NSMinX(self.selection), MIN(point.x, NSMaxX(self.selection))),
-                                    MAX(NSMinY(self.selection), MIN(point.y, NSMaxY(self.selection))));
-    }
+    if (self.draft) self.draft.end = ClampPoint(point, self.selection);
     self.needsDisplay = YES;
 }
 
@@ -272,6 +316,18 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         self.preparingWindow = window != nil;
         self.didSelect(self, [window[(id)kCGWindowNumber] unsignedIntValue]);
         if (!self.preparingWindow) [self showToolbar];
+    } else if (self.editing != CaptureEditNone) {
+        [self mouseDragged:event];
+        CaptureMark *mark = self.selectedMark;
+        NSPoint start = self.originalStart, end = self.originalEnd;
+        self.editing = CaptureEditNone;
+        if (!NSEqualPoints(mark.start, start) || !NSEqualPoints(mark.end, end)) {
+            [self recordUndo:^(CaptureCanvas *canvas) {
+                mark.start = start;
+                mark.end = end;
+                canvas.selectedMark = mark;
+            }];
+        }
     } else if (self.draft) {
         [self mouseDragged:event];
         CaptureMark *mark = self.draft;
@@ -279,9 +335,9 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         if (mark.tool == CaptureMosaic) {
             NSRect rect = DragRect(mark.start, mark.end);
             mark.pixels = Mosaic(rect);
-            if (mark.pixels) [self.marks addObject:mark];
+            if (mark.pixels) [self addAnnotation:mark];
         } else if (hypot(mark.end.x - mark.start.x, mark.end.y - mark.start.y) > 2) {
-            [self.marks addObject:mark];
+            [self addAnnotation:mark];
         }
     }
     self.needsDisplay = YES;
@@ -303,11 +359,8 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 }
 
 - (void)startTextAtPoint:(NSPoint)point {
-    CGFloat width = MIN(250, self.selection.size.width), height = 30;
-    if (width < 28 || self.selection.size.height < height) return;
-    point.x = MIN(point.x, NSMaxX(self.selection) - width);
-    point.y = MIN(point.y, NSMaxY(self.selection) - height);
-    self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(point.x, point.y, width, height)];
+    CGFloat width = MAX(28, MIN(250, NSMaxX(self.bounds) - point.x));
+    self.field = [[NSTextField alloc] initWithFrame:NSMakeRect(point.x, point.y, width, 30)];
     self.field.font = AnnotationFont();
     self.field.textColor = AnnotationOrange();
     self.field.placeholderString = @"Nhập chữ";
@@ -315,6 +368,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     self.field.delegate = self;
     [self addSubview:self.field];
     [self.window makeFirstResponder:self.field];
+    [(NSTextView *)self.field.currentEditor setAllowsUndo:YES];
 }
 
 - (void)commitText {
@@ -327,11 +381,39 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         mark.tool = CaptureText;
         mark.text = value;
         mark.start = self.field.frame.origin;
-        [self.marks addObject:mark];
+        [self addAnnotation:mark];
     }
     [self.field removeFromSuperview];
     self.field = nil;
     self.needsDisplay = YES;
+}
+
+- (void)addAnnotation:(CaptureMark *)mark {
+    [self.marks addObject:mark];
+    self.selectedMark = mark;
+    [self recordUndo:^(CaptureCanvas *canvas) {
+        [canvas.marks removeObjectIdenticalTo:mark];
+        if (canvas.selectedMark == mark) canvas.selectedMark = nil;
+    }];
+}
+
+- (void)recordUndo:(void (^)(CaptureCanvas *))action {
+    if (!self.annotationHistory) {
+        self.annotationHistory = [NSUndoManager new];
+        self.annotationHistory.groupsByEvent = NO;
+    }
+    [self.annotationHistory beginUndoGrouping];
+    [self.annotationHistory registerUndoWithTarget:self handler:action];
+    [self.annotationHistory endUndoGrouping];
+}
+
+- (void)undoAnnotation {
+    if (self.draft || self.editing != CaptureEditNone) return;
+    NSUndoManager *undo = self.field ? self.field.currentEditor.undoManager : self.annotationHistory;
+    if (undo.canUndo) {
+        [undo undo];
+        self.needsDisplay = YES;
+    }
 }
 
 - (void)chooseTool:(CaptureTool)tool {
@@ -426,6 +508,23 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     [text drawAtPoint:NSMakePoint(x + 5, y + 2) withAttributes:attributes];
 }
 
+- (void)paintArrowHandles {
+    CaptureMark *mark = self.selectedMark;
+    if (!mark || mark.tool != CaptureArrow) return;
+    [NSGraphicsContext saveGraphicsState];
+    [NSBezierPath clipRect:self.selection];
+    NSPoint points[] = {mark.start, mark.end};
+    for (NSUInteger index = 0; index < 2; index++) {
+        NSPoint point = points[index];
+        NSBezierPath *handle = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(point.x - 4, point.y - 4, 8, 8)];
+        [NSColor.blackColor setFill];
+        [handle fill];
+        [AnnotationOrange() setStroke];
+        [handle stroke];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     Paint(self.screenImage, self.bounds, NSImageInterpolationHigh);
     [[NSColor colorWithWhite:0 alpha:0.47] setFill];
@@ -433,7 +532,10 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 
     NSRect rect = self.image ? self.selection : self.hover;
     if (!NSIsEmptyRect(rect)) {
-        if (self.image) [self paintSelection];
+        if (self.image) {
+            [self paintSelection];
+            [self paintArrowHandles];
+        }
         else {
             [NSGraphicsContext saveGraphicsState];
             [NSBezierPath clipRect:rect];
