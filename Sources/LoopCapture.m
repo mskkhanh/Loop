@@ -2,8 +2,11 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "LoopCaptureSource.h"
 
-typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic };
+typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic, CaptureCrop };
 typedef NS_ENUM(NSInteger, CaptureEdit) { CaptureEditNone, CaptureEditText, CaptureEditTail, CaptureEditTip };
+typedef NS_OPTIONS(NSUInteger, CropEdges) {
+    CropLeft = 1 << 0, CropRight = 1 << 1, CropTop = 1 << 2, CropBottom = 1 << 3,
+};
 
 static NSColor *AnnotationOrange(void) {
     return [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];
@@ -13,6 +16,10 @@ static NSFont *AnnotationFont(void) {
     return [NSFont systemFontOfSize:21 weight:NSFontWeightRegular];
 }
 
+static NSColor *SelectionGreen(void) {
+    return [NSColor colorWithSRGBRed:0.25 green:0.9 blue:0.43 alpha:1];
+}
+
 static NSRect DragRect(NSPoint a, NSPoint b) {
     return NSMakeRect(MIN(a.x, b.x), MIN(a.y, b.y), fabs(a.x - b.x), fabs(a.y - b.y));
 }
@@ -20,6 +27,34 @@ static NSRect DragRect(NSPoint a, NSPoint b) {
 static NSPoint ClampPoint(NSPoint point, NSRect rect) {
     return NSMakePoint(MAX(NSMinX(rect), MIN(point.x, NSMaxX(rect))),
                        MAX(NSMinY(rect), MIN(point.y, NSMaxY(rect))));
+}
+
+static CropEdges EdgesAtPoint(NSPoint point, NSRect rect) {
+    const CGFloat reach = 7;
+    if (!NSPointInRect(point, NSInsetRect(rect, -reach, -reach))) return 0;
+    CGFloat left = fabs(point.x - NSMinX(rect)), right = fabs(point.x - NSMaxX(rect));
+    CGFloat top = fabs(point.y - NSMinY(rect)), bottom = fabs(point.y - NSMaxY(rect));
+    CropEdges sides = 0;
+    if (MIN(left, right) <= reach) sides |= left <= right ? CropLeft : CropRight;
+    if (MIN(top, bottom) <= reach) sides |= top <= bottom ? CropTop : CropBottom;
+    return sides;
+}
+
+static NSRect AdjustedSelection(NSRect initial, NSRect bounds, NSPoint delta, CropEdges sides) {
+    CGFloat left = NSMinX(initial), right = NSMaxX(initial);
+    CGFloat top = NSMinY(initial), bottom = NSMaxY(initial);
+    if (!sides) {
+        initial.origin.x = MAX(NSMinX(bounds), MIN(left + delta.x, NSMaxX(bounds) - initial.size.width));
+        initial.origin.y = MAX(NSMinY(bounds), MIN(top + delta.y, NSMaxY(bounds) - initial.size.height));
+        return initial;
+    }
+
+    CGFloat minWidth = MIN(2, initial.size.width), minHeight = MIN(2, initial.size.height);
+    if (sides & CropLeft) left = MAX(NSMinX(bounds), MIN(left + delta.x, right - minWidth));
+    if (sides & CropRight) right = MIN(NSMaxX(bounds), MAX(right + delta.x, left + minWidth));
+    if (sides & CropTop) top = MAX(NSMinY(bounds), MIN(top + delta.y, bottom - minHeight));
+    if (sides & CropBottom) bottom = MIN(NSMaxY(bounds), MAX(bottom + delta.y, top + minHeight));
+    return NSMakeRect(left, top, right - left, bottom - top);
 }
 
 static NSRect PixelRect(NSRect rect, NSRect frame, NSBitmapImageRep *bitmap) {
@@ -137,6 +172,8 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @interface CaptureCanvas : NSView <NSTextFieldDelegate>
 @property (nonatomic, strong) NSBitmapImageRep *screenImage;
 @property (nonatomic, strong) NSBitmapImageRep *image;
+@property (nonatomic, strong) NSBitmapImageRep *windowImage;
+@property NSRect windowImageFrame;
 @property (nonatomic, copy) NSArray<NSDictionary *> *windows;
 @property NSRect displayBounds;
 @property NSRect selection;
@@ -144,6 +181,9 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property NSPoint down;
 @property BOOL selecting;
 @property BOOL preparingWindow;
+@property BOOL adjustingSelection;
+@property NSRect selectionBeforeDrag;
+@property CropEdges cropEdges;
 @property CaptureTool tool;
 @property (nonatomic, strong) NSMutableArray<CaptureMark *> *marks;
 @property (nonatomic, strong) CaptureMark *draft;
@@ -253,6 +293,33 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     self.needsDisplay = YES;
 }
 
+- (NSBitmapImageRep *)selectionSource {
+    return self.windowImage ?: self.screenImage;
+}
+
+- (NSRect)selectionSourceFrame {
+    return self.windowImage ? self.windowImageFrame : self.bounds;
+}
+
+- (BOOL)applySelection:(NSRect)region {
+    NSBitmapImageRep *source = [self selectionSource];
+    NSBitmapImageRep *crop = Crop(source, PixelRect(region, [self selectionSourceFrame], source));
+    if (!crop) return NO;
+    self.image = crop;
+    self.selection = region;
+    [self positionToolbar];
+    self.needsDisplay = YES;
+    return YES;
+}
+
+- (void)beginAdjustingSelectionAt:(NSPoint)point edges:(CropEdges)edges {
+    self.down = point;
+    self.selectionBeforeDrag = self.selection;
+    self.cropEdges = edges;
+    self.adjustingSelection = YES;
+    self.toolbar.hidden = YES;
+}
+
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self pointForEvent:event];
     if (!self.image) {
@@ -266,7 +333,13 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     [self commitText];
     self.selectedMark = nil;
     self.needsDisplay = YES;
-    if (!NSPointInRect(point, self.selection)) return;
+    BOOL inside = NSPointInRect(point, self.selection);
+    CropEdges edges = EdgesAtPoint(point, self.selection);
+    if (edges && self.tool == CaptureCrop) {
+        [self beginAdjustingSelectionAt:point edges:edges];
+        return;
+    }
+    if (!inside) return;
     for (CaptureMark *mark in self.marks.reverseObjectEnumerator) {
         CaptureEdit edit = [mark editAtPoint:point];
         if (edit == CaptureEditNone) continue;
@@ -275,6 +348,10 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         self.originalStart = mark.start;
         self.originalEnd = mark.end;
         self.down = point;
+        return;
+    }
+    if (self.tool == CaptureCrop) {
+        [self beginAdjustingSelectionAt:point edges:0];
         return;
     }
     if (self.tool == CaptureText) {
@@ -291,6 +368,10 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     NSPoint point = [self pointForEvent:event];
     if (self.selecting) {
         self.hover = DragRect(self.down, ClampPoint(point, self.bounds));
+    } else if (self.adjustingSelection) {
+        NSPoint delta = NSMakePoint(point.x - self.down.x, point.y - self.down.y);
+        self.selection = AdjustedSelection(self.selectionBeforeDrag, [self selectionSourceFrame],
+                                           delta, self.cropEdges);
     } else if (self.editing != CaptureEditNone) {
         BOOL tip = self.editing == CaptureEditTip;
         NSPoint origin = tip ? self.originalEnd : self.originalStart;
@@ -315,13 +396,23 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
             [self mouseMoved:event];
             return;
         }
-        self.image = Crop(self.screenImage, PixelRect(rect, self.bounds, self.screenImage));
-        if (!self.image) return;
-        self.selection = rect;
+        if (![self applySelection:rect]) return;
         self.marks = [NSMutableArray array];
         self.preparingWindow = window != nil;
         self.didSelect(self, [window[(id)kCGWindowNumber] unsignedIntValue]);
         if (!self.preparingWindow) [self showToolbar];
+    } else if (self.adjustingSelection) {
+        [self mouseDragged:event];
+        self.adjustingSelection = NO;
+        NSRect previous = self.selectionBeforeDrag;
+        if (!NSEqualRects(self.selection, previous)) {
+            if ([self applySelection:self.selection]) {
+                [self recordUndo:^(CaptureCanvas *canvas) { [canvas applySelection:previous]; }];
+            } else {
+                self.selection = previous;
+            }
+        }
+        self.toolbar.hidden = NO;
     } else if (self.editing != CaptureEditNone) {
         [self mouseDragged:event];
         CaptureMark *mark = self.selectedMark;
@@ -357,6 +448,8 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         if (size.width / size.height > ratio) size.width = size.height * ratio;
         else size.height = size.width / ratio;
         self.selection = NSMakeRect(self.selection.origin.x, self.selection.origin.y, size.width, size.height);
+        self.windowImageFrame = self.selection;
+        self.windowImage = image;
         self.image = image;
     }
     self.preparingWindow = NO;
@@ -414,7 +507,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 }
 
 - (void)undoAnnotation {
-    if (self.draft || self.editing != CaptureEditNone) return;
+    if (self.adjustingSelection || self.draft || self.editing != CaptureEditNone) return;
     NSUndoManager *undo = self.field ? self.field.currentEditor.undoManager : self.annotationHistory;
     if (undo.canUndo) {
         [undo undo];
@@ -437,19 +530,21 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 
 - (void)showToolbar {
     if (self.toolbar) return;
-    NSArray *symbols = @[@"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
-    NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)",
+    NSArray *symbols = @[@"crop", @"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
+    NSArray *labels = @[@"Chỉnh vùng chụp", @"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)",
         @"Sao chép (Enter hoặc ⌘C)", @"Lưu vào Downloads (⌘ Enter hoặc ⌘S)"];
+    NSInteger tags[] = {CaptureCrop, CaptureArrow, CaptureText, CaptureMosaic, -1, -2};
     NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)symbols.count; i++) {
-        NSImage *icon = i == CaptureText ? nil :
+        NSInteger tag = tags[i];
+        NSImage *icon = tag == CaptureText ? nil :
             [NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:nil];
         NSButton *button = icon ? [NSButton buttonWithImage:icon target:self action:@selector(toolbarAction:)] :
             [NSButton buttonWithTitle:@"A" target:self action:@selector(toolbarAction:)];
         button.bezelStyle = NSBezelStyleAccessoryBarAction;
-        button.tag = i < 3 ? i : 2 - i;
-        if (i < 3) [button setButtonType:NSButtonTypeOnOff];
-        button.contentTintColor = i == CaptureArrow ? AnnotationOrange() : NSColor.whiteColor;
+        button.tag = tag;
+        if (tag >= 0) [button setButtonType:NSButtonTypeOnOff];
+        button.contentTintColor = tag == CaptureArrow ? AnnotationOrange() : NSColor.whiteColor;
         button.toolTip = labels[i];
         button.accessibilityLabel = labels[i];
         [button.widthAnchor constraintEqualToConstant:28].active = YES;
@@ -459,11 +554,8 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     NSStackView *stack = [NSStackView stackViewWithViews:buttons];
     stack.spacing = 3;
     stack.edgeInsets = NSEdgeInsetsMake(4, 5, 4, 5);
-    CGFloat width = 162, height = 34;
-    CGFloat x = MAX(5, MIN(NSMaxX(self.selection) - width, NSMaxX(self.bounds) - width - 5));
-    CGFloat y = NSMaxY(self.selection) + 7;
-    if (y + height > NSMaxY(self.bounds)) y = MAX(5, NSMinY(self.selection) - height - 7);
-    self.toolbar = [[NSBox alloc] initWithFrame:NSMakeRect(x, y, width, height)];
+    CGFloat width = buttons.count * 28 + (buttons.count - 1) * stack.spacing + 10;
+    self.toolbar = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, width, 34)];
     self.toolbar.boxType = NSBoxCustom;
     self.toolbar.titlePosition = NSNoTitle;
     self.toolbar.cornerRadius = 8;
@@ -474,27 +566,42 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     self.toolbar.contentViewMargins = NSZeroSize;
     self.toolbar.contentView = stack;
     [self addSubview:self.toolbar];
-    [self chooseTool:CaptureArrow];
+    [self positionToolbar];
+    [self chooseTool:CaptureCrop];
     [self.window makeFirstResponder:self];
+}
+
+- (void)positionToolbar {
+    NSSize size = self.toolbar.frame.size;
+    CGFloat x = MAX(5, MIN(NSMaxX(self.selection) - size.width, NSMaxX(self.bounds) - size.width - 5));
+    CGFloat y = NSMaxY(self.selection) + 7;
+    if (y + size.height > NSMaxY(self.bounds)) y = MAX(5, NSMinY(self.selection) - size.height - 7);
+    [self.toolbar setFrameOrigin:NSMakePoint(x, y)];
 }
 
 - (void)paintSelection {
     [NSGraphicsContext saveGraphicsState];
     [NSBezierPath clipRect:self.selection];
-    Paint(self.image, self.selection, NSImageInterpolationHigh);
+    if (self.adjustingSelection) {
+        Paint([self selectionSource], [self selectionSourceFrame], NSImageInterpolationHigh);
+    } else {
+        Paint(self.image, self.selection, NSImageInterpolationHigh);
+    }
     for (CaptureMark *mark in self.marks) [mark paint];
     [self.draft paint];
     [NSGraphicsContext restoreGraphicsState];
 }
 
 - (NSString *)dimensionsForRect:(NSRect)rect {
-    if (self.image) {
+    if (self.image && !self.adjustingSelection) {
         return [NSString stringWithFormat:@"%ld × %ld px", self.image.pixelsWide, self.image.pixelsHigh];
     }
-    NSSize size = PixelRect(rect, self.bounds, self.screenImage).size;
+    NSBitmapImageRep *source = [self selectionSource];
+    NSRect frame = [self selectionSourceFrame];
+    NSSize size = PixelRect(rect, frame, source).size;
     if (NSIsEmptyRect(rect)) {
-        size.width = round(rect.size.width * self.screenImage.pixelsWide / self.bounds.size.width);
-        size.height = round(rect.size.height * self.screenImage.pixelsHigh / self.bounds.size.height);
+        size.width = round(rect.size.width * source.pixelsWide / frame.size.width);
+        size.height = round(rect.size.height * source.pixelsHigh / frame.size.height);
     }
     return [NSString stringWithFormat:@"%.0f × %.0f px", size.width, size.height];
 }
@@ -553,8 +660,16 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         NSRect aligned = [self backingAlignedRect:rect options:NSAlignAllEdgesNearest];
         NSBezierPath *border = [NSBezierPath bezierPathWithRect:NSInsetRect(aligned, line / 2, line / 2)];
         border.lineWidth = line;
-        [[NSColor colorWithSRGBRed:0.25 green:0.9 blue:0.43 alpha:1] setStroke];
+        [SelectionGreen() set];
         [border stroke];
+        if (self.image && !self.preparingWindow && self.tool == CaptureCrop) {
+            CGFloat x[] = {NSMinX(aligned), NSMaxX(aligned)};
+            CGFloat y[] = {NSMinY(aligned), NSMaxY(aligned)};
+            for (NSInteger corner = 0; corner < 4; corner++) {
+                NSPoint grip = ClampPoint(NSMakePoint(x[corner % 2], y[corner / 2]), self.bounds);
+                NSRectFill(NSMakeRect(grip.x - 2.5, grip.y - 2.5, 5, 5));
+            }
+        }
     }
     if (self.selecting || !NSIsEmptyRect(rect)) [self paintDimensionsForRect:rect];
 }
@@ -582,7 +697,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 }
 
 - (void)exportToDownloads:(BOOL)save {
-    if (!self.image || self.preparingWindow) return;
+    if (!self.image || self.preparingWindow || self.adjustingSelection) return;
     [self commitText];
     NSData *png = [self renderPNG];
     if (png) {

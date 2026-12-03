@@ -14,6 +14,7 @@ Loop là ứng dụng nghe nhạc trên thanh menu macOS. Bấm vào nốt nhạ
 
 - Bấm **Ctrl + Z** hoặc mở **… → Chụp màn hình**. Lần đầu dùng, cấp quyền ghi màn hình trong Cài đặt macOS.
 - Kéo để chọn vùng trên một màn hình, hoặc rê chuột lên cửa sổ rồi bấm để chụp cửa sổ. Kích thước pixel cập nhật trong lúc kéo.
+- Sau khi chọn, kéo bên trong để di chuyển khung hoặc kéo cạnh hay góc để chỉnh phần ảnh lấy vào. Nút **Chỉnh vùng chụp** quay lại chế độ kéo khung sau khi chú thích. **⌘Z** hoàn tác lần chỉnh khung gần nhất.
 - Dùng **1** để vẽ mũi tên cam, **2** để gõ chữ cam và **3** để phủ mosaic bằng ô nhiễu. Ba nút trên thanh công cụ cũng chọn được các chế độ này.
 - Kéo chữ hoặc một trong hai đầu mũi tên để đổi vị trí. Bấm **⌘Z** để hoàn tác lần thêm hoặc di chuyển chú thích gần nhất.
 - Bấm **Enter** hoặc **⌘C** để sao chép ảnh PNG. Bấm **⌘ Enter** hoặc **⌘S** để lưu PNG vào Downloads. Hai nút cuối thanh công cụ cũng thực hiện các thao tác đó. **Esc** đóng chế độ chụp.
