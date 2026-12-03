@@ -171,12 +171,18 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
             [self.canvas exportToDownloads:(event.modifierFlags & NSEventModifierFlagCommand) != 0];
             return;
         }
-        NSString *characters = event.charactersIgnoringModifiers;
+        NSString *characters = event.charactersIgnoringModifiers.lowercaseString;
         NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
             NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
-        if ([characters.lowercaseString isEqualToString:@"z"] && modifiers == NSEventModifierFlagCommand) {
-            [self.canvas undoAnnotation];
-            return;
+        if (modifiers == NSEventModifierFlagCommand) {
+            if ([characters isEqualToString:@"c"] || [characters isEqualToString:@"s"]) {
+                [self.canvas exportToDownloads:[characters isEqualToString:@"s"]];
+                return;
+            }
+            if ([characters isEqualToString:@"z"]) {
+                [self.canvas undoAnnotation];
+                return;
+            }
         }
         if (!self.canvas.field && self.canvas.toolbar && !modifiers) {
             unichar key = characters.length == 1 ? [characters characterAtIndex:0] : 0;
@@ -432,7 +438,8 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 - (void)showToolbar {
     if (self.toolbar) return;
     NSArray *symbols = @[@"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
-    NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)", @"Sao chép (Enter)", @"Lưu vào Downloads (⌘ Enter)"];
+    NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)",
+        @"Sao chép (Enter hoặc ⌘C)", @"Lưu vào Downloads (⌘ Enter hoặc ⌘S)"];
     NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)symbols.count; i++) {
         NSImage *icon = i == CaptureText ? nil :
