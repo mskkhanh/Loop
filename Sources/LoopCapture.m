@@ -2,7 +2,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "LoopCaptureSource.h"
 
-typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic, CaptureCrop };
+typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic };
 typedef NS_ENUM(NSInteger, CaptureEdit) { CaptureEditNone, CaptureEditText, CaptureEditTail, CaptureEditTip };
 typedef NS_OPTIONS(NSUInteger, CropEdges) {
     CropLeft = 1 << 0, CropRight = 1 << 1, CropTop = 1 << 2, CropBottom = 1 << 3,
@@ -30,7 +30,7 @@ static NSPoint ClampPoint(NSPoint point, NSRect rect) {
 }
 
 static CropEdges EdgesAtPoint(NSPoint point, NSRect rect) {
-    const CGFloat reach = 7;
+    CGFloat reach = NSPointInRect(point, rect) ? 4 : 7;
     if (!NSPointInRect(point, NSInsetRect(rect, -reach, -reach))) return 0;
     CGFloat left = fabs(point.x - NSMinX(rect)), right = fabs(point.x - NSMaxX(rect));
     CGFloat top = fabs(point.y - NSMinY(rect)), bottom = fabs(point.y - NSMaxY(rect));
@@ -181,6 +181,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property NSPoint down;
 @property BOOL selecting;
 @property BOOL preparingWindow;
+@property BOOL spaceHeld;
 @property BOOL adjustingSelection;
 @property NSRect selectionBeforeDrag;
 @property CropEdges cropEdges;
@@ -204,7 +205,16 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @implementation CapturePanel
 - (BOOL)canBecomeKeyWindow { return YES; }
 
+- (void)resignKeyWindow {
+    self.canvas.spaceHeld = NO;
+    [super resignKeyWindow];
+}
+
 - (void)sendEvent:(NSEvent *)event {
+    if (event.type == NSEventTypeKeyUp && event.keyCode == 49 && self.canvas.spaceHeld) {
+        self.canvas.spaceHeld = NO;
+        return;
+    }
     if (event.type == NSEventTypeKeyDown) {
         if (event.keyCode == 53) { [NSApp terminate:nil]; return; }
         if (event.keyCode == 36 || event.keyCode == 76) {
@@ -214,6 +224,10 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         NSString *characters = event.charactersIgnoringModifiers.lowercaseString;
         NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
             NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
+        if (event.keyCode == 49 && !modifiers && self.canvas.image && !self.canvas.field) {
+            self.canvas.spaceHeld = YES;
+            return;
+        }
         if (modifiers == NSEventModifierFlagCommand) {
             if ([characters isEqualToString:@"c"] || [characters isEqualToString:@"s"]) {
                 [self.canvas exportToDownloads:[characters isEqualToString:@"s"]];
@@ -334,8 +348,12 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     self.selectedMark = nil;
     self.needsDisplay = YES;
     BOOL inside = NSPointInRect(point, self.selection);
+    if (inside && self.spaceHeld) {
+        [self beginAdjustingSelectionAt:point edges:0];
+        return;
+    }
     CropEdges edges = EdgesAtPoint(point, self.selection);
-    if (edges && self.tool == CaptureCrop) {
+    if (edges) {
         [self beginAdjustingSelectionAt:point edges:edges];
         return;
     }
@@ -348,10 +366,6 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         self.originalStart = mark.start;
         self.originalEnd = mark.end;
         self.down = point;
-        return;
-    }
-    if (self.tool == CaptureCrop) {
-        [self beginAdjustingSelectionAt:point edges:0];
         return;
     }
     if (self.tool == CaptureText) {
@@ -530,10 +544,10 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 
 - (void)showToolbar {
     if (self.toolbar) return;
-    NSArray *symbols = @[@"crop", @"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
-    NSArray *labels = @[@"Chỉnh vùng chụp", @"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)",
+    NSArray *symbols = @[@"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
+    NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)",
         @"Sao chép (Enter hoặc ⌘C)", @"Lưu vào Downloads (⌘ Enter hoặc ⌘S)"];
-    NSInteger tags[] = {CaptureCrop, CaptureArrow, CaptureText, CaptureMosaic, -1, -2};
+    NSInteger tags[] = {CaptureArrow, CaptureText, CaptureMosaic, -1, -2};
     NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)symbols.count; i++) {
         NSInteger tag = tags[i];
@@ -567,7 +581,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     self.toolbar.contentView = stack;
     [self addSubview:self.toolbar];
     [self positionToolbar];
-    [self chooseTool:CaptureCrop];
+    [self chooseTool:CaptureArrow];
     [self.window makeFirstResponder:self];
 }
 
@@ -662,7 +676,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         border.lineWidth = line;
         [SelectionGreen() set];
         [border stroke];
-        if (self.image && !self.preparingWindow && self.tool == CaptureCrop) {
+        if (self.image && !self.preparingWindow) {
             CGFloat x[] = {NSMinX(aligned), NSMaxX(aligned)};
             CGFloat y[] = {NSMinY(aligned), NSMaxY(aligned)};
             for (NSInteger corner = 0; corner < 4; corner++) {
