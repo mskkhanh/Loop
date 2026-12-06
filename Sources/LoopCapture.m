@@ -237,6 +237,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property NSRect hover;
 @property NSPoint down;
 @property BOOL selecting;
+@property BOOL copyOnMouseUp;
 @property BOOL preparingWindow;
 @property (nonatomic) BOOL spaceHeld;
 @property BOOL adjustingSelection;
@@ -429,8 +430,9 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self pointForEvent:event];
+    self.copyOnMouseUp = NO;
+    self.down = point;
     if (!self.image) {
-        self.down = point;
         self.selecting = YES;
         self.hover = NSMakeRect(point.x, point.y, 0, 0);
         self.needsDisplay = YES;
@@ -451,6 +453,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         return;
     }
     if (!inside) return;
+    self.copyOnMouseUp = event.clickCount == 2;
     for (CaptureMark *mark in self.marks.reverseObjectEnumerator) {
         CaptureEdit edit = [mark editAtPoint:point];
         if (edit == CaptureEditNone) continue;
@@ -458,7 +461,6 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         self.editing = edit;
         self.originalStart = mark.start;
         self.originalEnd = mark.end;
-        self.down = point;
         return;
     }
     if (self.tool == CaptureText) {
@@ -472,6 +474,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 }
 
 - (void)mouseDragged:(NSEvent *)event {
+    self.copyOnMouseUp = NO;
     NSPoint point = [self pointForEvent:event];
     if (self.selecting) {
         self.hover = DragRect(self.down, ClampPoint(point, self.bounds));
@@ -492,9 +495,18 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 }
 
 - (void)mouseUp:(NSEvent *)event {
+    NSPoint point = [self pointForEvent:event];
+    if (self.copyOnMouseUp) {
+        self.copyOnMouseUp = NO;
+        if (NSPointInRect(point, self.selection) && hypot(point.x - self.down.x, point.y - self.down.y) <= 2) {
+            self.draft = nil;
+            self.editing = CaptureEditNone;
+            [self exportToDownloads:NO];
+            return;
+        }
+    }
     if (self.selecting) {
         self.selecting = NO;
-        NSPoint point = [self pointForEvent:event];
         NSDictionary *window = hypot(point.x - self.down.x, point.y - self.down.y) <= 4 ?
             [self windowAtPoint:point] : nil;
         NSRect rect = window ? [self rectForWindow:window] :
@@ -545,7 +557,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         }
     }
     self.needsDisplay = YES;
-    [self updateCaptureCursorAtPoint:[self pointForEvent:event]];
+    [self updateCaptureCursorAtPoint:point];
 }
 
 - (void)useWindowImage:(NSBitmapImageRep *)image {
@@ -642,7 +654,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     if (self.toolbar) return;
     NSArray *symbols = @[@"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
     NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)",
-        @"Sao chép (Enter hoặc ⌘C)", @"Lưu vào Downloads (⌘ Enter hoặc ⌘S)"];
+        @"Sao chép (nhấp đúp, Enter hoặc ⌘C)", @"Lưu vào Downloads (⌘ Enter hoặc ⌘S)"];
     NSInteger tags[] = {CaptureArrow, CaptureText, CaptureMosaic, -1, -2};
     NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)symbols.count; i++) {
