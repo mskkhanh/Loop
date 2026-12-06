@@ -40,6 +40,63 @@ static CropEdges EdgesAtPoint(NSPoint point, NSRect rect) {
     return sides;
 }
 
+static NSCursor *DiagonalResizeCursor(BOOL downRight) {
+    NSImage *image = [NSImage imageWithSize:NSMakeSize(20, 20) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        CGFloat direction = downRight ? 1 : -1;
+        NSPoint start = NSMakePoint(10 - 6 * direction, 4);
+        NSPoint end = NSMakePoint(10 + 6 * direction, 16);
+        NSBezierPath *arrow = [NSBezierPath bezierPath];
+        [arrow moveToPoint:start];
+        [arrow lineToPoint:end];
+        [arrow moveToPoint:NSMakePoint(start.x + 5 * direction, start.y)];
+        [arrow lineToPoint:start];
+        [arrow lineToPoint:NSMakePoint(start.x, start.y + 5)];
+        [arrow moveToPoint:NSMakePoint(end.x - 5 * direction, end.y)];
+        [arrow lineToPoint:end];
+        [arrow lineToPoint:NSMakePoint(end.x, end.y - 5)];
+        arrow.lineJoinStyle = NSLineJoinStyleRound;
+        arrow.lineCapStyle = NSLineCapStyleRound;
+        arrow.lineWidth = 4;
+        [NSColor.whiteColor setStroke];
+        [arrow stroke];
+        arrow.lineWidth = 2;
+        [NSColor.blackColor setStroke];
+        [arrow stroke];
+        return YES;
+    }];
+    return [[NSCursor alloc] initWithImage:image hotSpot:NSMakePoint(10, 10)];
+}
+
+static NSCursor *ResizeCursor(CropEdges edges) {
+    if (@available(macOS 15.0, *)) {
+        NSCursorFrameResizePosition position;
+        switch (edges) {
+            case CropLeft: position = NSCursorFrameResizePositionLeft; break;
+            case CropRight: position = NSCursorFrameResizePositionRight; break;
+            case CropTop: position = NSCursorFrameResizePositionTop; break;
+            case CropBottom: position = NSCursorFrameResizePositionBottom; break;
+            case CropTop | CropLeft: position = NSCursorFrameResizePositionTopLeft; break;
+            case CropTop | CropRight: position = NSCursorFrameResizePositionTopRight; break;
+            case CropBottom | CropLeft: position = NSCursorFrameResizePositionBottomLeft; break;
+            case CropBottom | CropRight: position = NSCursorFrameResizePositionBottomRight; break;
+            default: return NSCursor.crosshairCursor;
+        }
+        return [NSCursor frameResizeCursorFromPosition:position inDirections:NSCursorFrameResizeDirectionsAll];
+    }
+    BOOL horizontal = (edges & (CropLeft | CropRight)) != 0;
+    BOOL vertical = (edges & (CropTop | CropBottom)) != 0;
+    if (!vertical) return horizontal ? NSCursor.resizeLeftRightCursor : NSCursor.crosshairCursor;
+    if (!horizontal) return NSCursor.resizeUpDownCursor;
+    static NSCursor *backslashCursor, *slashCursor;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        backslashCursor = DiagonalResizeCursor(YES);
+        slashCursor = DiagonalResizeCursor(NO);
+    });
+    return edges == (CropTop | CropLeft) || edges == (CropBottom | CropRight) ?
+        backslashCursor : slashCursor;
+}
+
 static NSRect AdjustedSelection(NSRect initial, NSRect bounds, NSPoint delta, CropEdges sides) {
     CGFloat left = NSMinX(initial), right = NSMaxX(initial);
     CGFloat top = NSMinY(initial), bottom = NSMaxY(initial);
@@ -181,7 +238,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property NSPoint down;
 @property BOOL selecting;
 @property BOOL preparingWindow;
-@property BOOL spaceHeld;
+@property (nonatomic) BOOL spaceHeld;
 @property BOOL adjustingSelection;
 @property NSRect selectionBeforeDrag;
 @property CropEdges cropEdges;
@@ -262,12 +319,45 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
         options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways |
                 NSTrackingInVisibleRect owner:self userInfo:nil]];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingCursorUpdate | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+        owner:self userInfo:nil]];
 }
-
-- (void)resetCursorRects { [self addCursorRect:self.bounds cursor:NSCursor.crosshairCursor]; }
 
 - (NSPoint)pointForEvent:(NSEvent *)event {
     return [self convertPoint:event.locationInWindow fromView:nil];
+}
+
+- (NSCursor *)captureCursorAtPoint:(NSPoint)point {
+    if (self.adjustingSelection) {
+        return self.cropEdges ? ResizeCursor(self.cropEdges) : NSCursor.closedHandCursor;
+    }
+    if (self.field && NSPointInRect(point, self.field.frame)) return NSCursor.IBeamCursor;
+    if (self.toolbar && !self.toolbar.hidden && NSPointInRect(point, self.toolbar.frame)) return NSCursor.arrowCursor;
+    if (!self.image || self.preparingWindow || self.selecting || self.draft ||
+        self.editing != CaptureEditNone) return NSCursor.crosshairCursor;
+    if (self.spaceHeld && NSPointInRect(point, self.selection)) return NSCursor.openHandCursor;
+    return ResizeCursor(EdgesAtPoint(point, self.selection));
+}
+
+- (void)updateCaptureCursorAtPoint:(NSPoint)point {
+    if (NSApp.isActive && NSPointInRect(point, self.bounds)) [[self captureCursorAtPoint:point] set];
+}
+
+- (void)refreshCaptureCursor {
+    if (!self.window) return;
+    NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    [self updateCaptureCursorAtPoint:point];
+}
+
+- (void)setSpaceHeld:(BOOL)spaceHeld {
+    if (_spaceHeld == spaceHeld) return;
+    _spaceHeld = spaceHeld;
+    [self refreshCaptureCursor];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+    [self updateCaptureCursorAtPoint:[self pointForEvent:event]];
 }
 
 - (NSDictionary *)windowAtPoint:(NSPoint)point {
@@ -294,8 +384,10 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    NSPoint point = [self pointForEvent:event];
+    [self updateCaptureCursorAtPoint:point];
     if (self.image || self.selecting) return;
-    self.hover = [self rectForWindow:[self windowAtPoint:[self pointForEvent:event]]];
+    self.hover = [self rectForWindow:[self windowAtPoint:point]];
     self.needsDisplay = YES;
 }
 
@@ -332,6 +424,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     self.cropEdges = edges;
     self.adjustingSelection = YES;
     self.toolbar.hidden = YES;
+    [self updateCaptureCursorAtPoint:point];
 }
 
 - (void)mouseDown:(NSEvent *)event {
@@ -452,6 +545,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         }
     }
     self.needsDisplay = YES;
+    [self updateCaptureCursorAtPoint:[self pointForEvent:event]];
 }
 
 - (void)useWindowImage:(NSBitmapImageRep *)image {
@@ -469,6 +563,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     self.preparingWindow = NO;
     [self showToolbar];
     self.needsDisplay = YES;
+    [self refreshCaptureCursor];
 }
 
 - (void)startTextAtPoint:(NSPoint)point {
@@ -526,6 +621,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     if (undo.canUndo) {
         [undo undo];
         self.needsDisplay = YES;
+        [self refreshCaptureCursor];
     }
 }
 
