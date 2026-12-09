@@ -214,7 +214,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     NSStackView *iconRow = [NSStackView stackViewWithViews:_tabs];
     iconRow.spacing = 6;
     NSStackView *tabsRow = [NSStackView new];
-    [tabsRow setViews:@[iconRow] inGravity:NSStackViewGravityCenter];
+    [tabsRow setViews:@[iconRow] inGravity:NSStackViewGravityTrailing];
 
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
@@ -228,7 +228,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     _statsPanel = [self buildStats];
     _statsPanel.hidden = YES;
 
-    _content = [NSStackView stackViewWithViews:@[top, tabsRow, _settingsPanel, _appsPanel, _statsPanel, _message]];
+    _content = [NSStackView stackViewWithViews:@[tabsRow, top, _settingsPanel, _appsPanel, _statsPanel, _message]];
     _content.orientation = NSUserInterfaceLayoutOrientationVertical;
     _content.alignment = NSLayoutAttributeLeading;
     _content.spacing = 10;
