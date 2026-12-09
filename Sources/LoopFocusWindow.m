@@ -66,11 +66,29 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 
 @end
 
+// Esc and ⌘W close the window, which has no close button.
+@interface LoopFocusFrame : NSWindow
+@end
+
+@implementation LoopFocusFrame
+- (void)cancelOperation:(id)sender { [self close]; }
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (modifiers == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers isEqual:@"w"]) {
+        [self close];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+@end
+
 @interface LoopFocusWindow () <NSComboBoxDelegate>
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, strong) NSStackView *content;
 @property (nonatomic, strong) NSTextField *timeLabel;
+@property (nonatomic, strong) NSTextField *taskField;
 @property (nonatomic, strong) NSSegmentedControl *tabs;
 @property (nonatomic, strong) NSStackView *settingsPanel;
 @property (nonatomic, strong) NSStackView *appsPanel;
@@ -91,8 +109,8 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @implementation LoopFocusWindow
 
 - (instancetype)initWithSend:(void (^)(NSDictionary *))send {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 420)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+    NSWindow *window = [[LoopFocusFrame alloc] initWithContentRect:NSMakeRect(0, 0, 360, 420)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
     if (!self) return nil;
@@ -100,7 +118,14 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     _send = [send copy];
     _state = @{};
     _statValues = [NSMutableDictionary dictionary];
+    // No title bar: the content fills the window and the window moves by its background.
     window.title = @"Pomodoro";
+    window.titlebarAppearsTransparent = YES;
+    window.titleVisibility = NSWindowTitleHidden;
+    for (NSWindowButton button in @[NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton]) {
+        [window standardWindowButton:button].hidden = YES;
+    }
+    window.movableByWindowBackground = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
 
@@ -110,9 +135,26 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     _timeLabel.toolTip = @"Bấm để bắt đầu, tạm dừng hoặc tiếp tục";
     _timeLabel.accessibilityRole = NSAccessibilityButtonRole;
     [_timeLabel addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(toggleRun)]];
-    NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel]];
+    // What this period is for. The caret starts here, so the task can be typed as soon as the window opens.
+    _taskField = [NSTextField textFieldWithString:@""];
+    _taskField.placeholderString = @"Focus task";
+    _taskField.bordered = NO;
+    _taskField.bezeled = NO;
+    _taskField.drawsBackground = NO;
+    _taskField.focusRingType = NSFocusRingTypeNone;
+    _taskField.alignment = NSTextAlignmentCenter;
+    _taskField.font = [NSFont systemFontOfSize:15];
+    _taskField.delegate = self;
+    _taskField.accessibilityLabel = @"Focus task";
+    _taskField.wantsLayer = YES;
+    _taskField.layer.cornerRadius = 7;
+    _taskField.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.07].CGColor;
+    [_taskField.heightAnchor constraintEqualToConstant:30].active = YES;
+    NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel, _taskField]];
     top.orientation = NSUserInterfaceLayoutOrientationVertical;
     top.alignment = NSLayoutAttributeCenterX;
+    top.spacing = 8;
+    [_taskField.widthAnchor constraintEqualToAnchor:top.widthAnchor].active = YES;
 
     // Three small icons: the times, the statistics and the blocked apps.
     NSArray<NSImage *> *icons = @[TabIcon(@"timer", @"Thời lượng"), TabIcon(@"chart.bar.fill", @"Thống kê"),
@@ -160,6 +202,8 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     [self updateClock];
     [self fit];
     [window center];
+    window.initialFirstResponder = _taskField;
+    [window makeFirstResponder:_taskField];
     return self;
 }
 
@@ -186,11 +230,11 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 - (NSStackView *)buildSettings {
     _workField = [self minutesField:@"Tập trung" presets:WorkPresets()];
     _breakField = [self minutesField:@"Nghỉ" presets:BreakPresets()];
-    NSBox *durations = LoopGroup(@[
+    NSStackView *durations = LoopPlainGroup(@[
         LoopRow(@"Tập trung", _workField, nil),
         LoopRow(@"Nghỉ", _breakField, nil),
     ]);
-    NSStackView *panel = [NSStackView stackViewWithViews:@[LoopHeading(@"Thời lượng"), durations]];
+    NSStackView *panel = [NSStackView stackViewWithViews:@[durations]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeLeading;
     panel.spacing = 6;
@@ -219,7 +263,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 }
 
 - (NSStackView *)buildStats {
-    NSBox *totals = LoopGroup(@[
+    NSStackView *totals = LoopPlainGroup(@[
         [self statRow:@"Hôm nay" identifier:@"today"],
         [self statRow:@"7 ngày qua" identifier:@"week"],
         [self statRow:@"30 ngày qua" identifier:@"month"],
@@ -231,7 +275,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     chartRow.edgeInsets = NSEdgeInsetsMake(8, 0, 8, 0);
     [_bars.widthAnchor constraintEqualToAnchor:chartRow.widthAnchor].active = YES;
     [_bars.heightAnchor constraintEqualToConstant:100].active = YES;
-    NSBox *chart = LoopGroup(@[chartRow]);
+    NSStackView *chart = chartRow;
 
     NSTextField *totalsHeading = LoopHeading(@"Thời gian tập trung");
     NSTextField *chartHeading = LoopHeading(@"7 ngày gần nhất");
@@ -271,7 +315,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     add.controlSize = NSControlSizeSmall;
     add.accessibilityLabel = @"Thêm app cần chặn";
     [rows addObject:LoopRow(@"Thêm app", add, nil)];
-    NSBox *group = LoopGroup(rows);
+    NSStackView *group = LoopPlainGroup(rows);
     [self.appsHolder addArrangedSubview:group];
     [group.widthAnchor constraintEqualToAnchor:self.appsHolder.widthAnchor].active = YES;
 }
@@ -286,6 +330,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
         self.workMinutes = [state[@"work"] integerValue];
         self.breakMinutes = [state[@"break"] integerValue];
         [self showMinutes];
+        self.taskField.stringValue = state[@"task"] ?: @"";
     }
     NSArray *apps = state[@"apps"] ?: @[];
     // shownApps starts as nil, so an empty list is still drawn once. It holds the "Chọn…" button.
@@ -358,6 +403,19 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     [self showMinutes];
     [self updateClock];
     self.send(@{@"command": @"focusMinutes", @"work": @(self.workMinutes), @"break": @(self.breakMinutes)});
+}
+
+- (void)controlTextDidChange:(NSNotification *)notification {
+    if (notification.object == self.taskField) self.send(@{@"command": @"focusTask", @"task": self.taskField.stringValue});
+}
+
+// Esc in the task field closes the window like anywhere else, not only ends the typing.
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
+    if (control == self.taskField && command == @selector(cancelOperation:)) {
+        [self.window close];
+        return YES;
+    }
+    return NO;
 }
 
 - (void)controlTextDidEndEditing:(NSNotification *)notification {

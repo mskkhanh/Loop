@@ -263,9 +263,14 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     [self launchPanelForFocus:NO];
 }
 
-// The clock under the notch opens only the Pomodoro window. When the music panel is open, it closes first.
+// The clock under the notch opens only the Pomodoro window (or closes it when it is open). When the music panel is open, it closes first.
 - (void)openFocusWindow {
-    if (self.panel.isRunning && self.panelIsFocus) return;
+    // A second right-click on the clock closes the window, which has no close button.
+    if (self.panel.isRunning && self.panelIsFocus) {
+        self.closingPanel = YES;
+        [self.channel send:@{@"close": @YES}];
+        return;
+    }
     if (self.panel.isRunning) {
         self.focusPending = YES;
         self.closingPanel = YES;

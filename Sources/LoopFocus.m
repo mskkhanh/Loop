@@ -9,6 +9,7 @@ static NSString *const StartKey = @"Focus.startedAt";
 static NSString *const EndKey = @"Focus.endsAt";
 static NSString *const PausedKey = @"Focus.paused";
 static NSString *const RemainingKey = @"Focus.remaining";
+static NSString *const TaskKey = @"Focus.task";
 static NSString *const HistoryKey = @"Focus.history";
 
 static NSString *const PhaseIdle = @"idle";
@@ -331,7 +332,7 @@ static NSString *WeekdayLabel(NSDate *date) {
 - (NSDictionary *)state {
     return @{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
              @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
-             @"stats": self.statistics, @"message": _message ?: @""};
+             @"task": [_defaults stringForKey:TaskKey] ?: @"", @"stats": self.statistics, @"message": _message ?: @""};
 }
 
 - (void)handleCommand:(NSDictionary *)request {
@@ -346,6 +347,11 @@ static NSString *WeekdayLabel(NSDate *date) {
         NSNumber *work = request[@"work"], *rest = request[@"break"];
         if ([work isKindOfClass:NSNumber.class]) [_defaults setInteger:MAX(1, MIN(work.integerValue, MaxWork)) forKey:WorkMinutesKey];
         if ([rest isKindOfClass:NSNumber.class]) [_defaults setInteger:MAX(1, MIN(rest.integerValue, MaxBreak)) forKey:BreakMinutesKey];
+    } else if ([command isEqual:@"focusTask"]) {
+        // Typed one key at a time, so it is stored without sending the whole state back.
+        NSString *task = request[@"task"];
+        if ([task isKindOfClass:NSString.class]) [_defaults setObject:[task substringToIndex:MIN(task.length, 80)] forKey:TaskKey];
+        return;
     } else if ([command isEqual:@"focusAddApps"]) {
         NSArray *paths = request[@"paths"];
         if ([paths isKindOfClass:NSArray.class]) {
