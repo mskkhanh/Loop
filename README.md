@@ -21,7 +21,17 @@ Loop là ứng dụng nghe nhạc trên thanh menu macOS. Bấm vào nốt nhạ
 
 ## Tiến trình nền
 
-Trong menu **…**, mở **Tiến trình nền** để chặn hoặc cho phép riêng widget Lời nhắc, Ghi chú và Nhật ký. Các mục này mặc định được chặn khi mở Loop. Loop áp dụng lựa chọn cho tài khoản hiện tại và kiểm tra lại trạng thái PlugInKit. macOS có thể giữ một tiến trình widget đã nạp sẵn. Cửa sổ hiển thị điều đó nếu phát hiện được.
+Trong menu **…**, mở **Tiến trình nền** để chặn hoặc cho phép riêng widget Lời nhắc, Ghi chú, Nhật ký, Chứng khoán, Screen Time, Ảnh (Kỷ niệm) và Nhà (Home). Mỗi widget gồm một hoặc hai tiện ích mở rộng (ví dụ Screen Time có widget và phần cấu hình), Loop chặn đủ cả hai. Loop không tắt dịch vụ ghi thời gian sử dụng của Screen Time, chỉ tắt widget. Các mục này mặc định được chặn khi mở Loop. Loop áp dụng lựa chọn cho tài khoản hiện tại và kiểm tra lại trạng thái PlugInKit. macOS có thể giữ một tiến trình widget đã nạp sẵn. Cửa sổ hiển thị điều đó nếu phát hiện được.
+
+Mục **Tự động tắt** có bảy công tắc, mặc định bật. Loop kiểm tra mỗi 15 giây.
+
+- **Chặn Siri chạy nền**: tắt "Hỏi Siri" trong cài đặt, chặn `com.apple.Siri.agent` và `com.apple.campo` (macOS mới chạy Siri thành "Siri AI" qua service này) bằng `launchctl disable` rồi đóng tiến trình Siri nếu nó vẫn xuất hiện. Tắt công tắc để trả lại cài đặt Siri trước đó. Loop không đụng tới SIP, nên macOS vẫn có thể bật lại Siri sau khi cập nhật hệ thống. Khi đó Loop chặn lại ở lần mở Loop kế tiếp.
+- **Tắt Cua Driver khi không ai gọi**: đóng ứng dụng Cua Driver khi không còn lệnh `cua-driver` nào của Claude Code hay ChatGPT kết nối trong 1 phút, hoặc khi có kết nối nhưng Cua Driver không dùng CPU trong 5 phút.
+- **Tắt máy ảo Lima khi không dùng 5 phút**: Loop tìm các máy ảo Lima đang chạy (cả Colima) qua tiến trình `limactl hostagent`. Máy ảo bị dừng bằng `limactl stop` (dùng `--force` nếu treo) khi trong 5 phút liền không có dấu hiệu dùng: CPU của máy ảo chỉ ở mức chạy không (dưới khoảng 4%), không có lệnh `docker`, `docker-compose`, `ssh` hay `limactl shell` đang chạy, và `docker ps` không có container nào chạy nền. Dù ai mở máy ảo cũng vậy. Ngoài ra, máy ảo mở khi đang có Claude Code chạy sẽ dừng sau khi Claude Code thoát hết hơn 30 giây; máy ảo đã chạy sẵn trước khi mở Loop không bị dừng theo cách này. Loop không bao giờ chặn máy ảo khởi động, Claude Code hay `colima start` bật lại bình thường.
+- **Khởi động lại Control Center khi phình to**: Control Center của macOS 27 rò rỉ bộ nhớ, tăng khoảng 100 MB mỗi ngày. Khi mức bộ nhớ thật (footprint, giống cột Memory của Activity Monitor) vượt 250 MB, Loop gửi SIGTERM cho nó; launchd mở lại ngay, menu bar chớp khoảng 1-2 giây và bộ nhớ về khoảng 30 MB. Cách nhau ít nhất 3 giờ giữa hai lần. Loop không phát hiện được lúc bạn đang mở bảng điều khiển nên có thể đóng nó đúng lúc đó.
+- **Tắt tiến trình test bị bỏ quên**: đóng `swiftpm-testing-helper` và `xctest` mà tiến trình cha là launchd (lần chạy test đã mất) và đã chạy hơn 1 giờ. Chúng có thể giữ hàng trăm MB sau một lần `swift test` bị treo. Loop dùng SIGKILL vì tiến trình đó không còn gì để lưu và có thể bỏ qua SIGTERM. Test đang chạy bình thường có tiến trình cha khác nên không bị đụng tới.
+- **Tắt Python http.server khi không dùng 5 phút**: đóng tiến trình `python -m http.server` khi 5 phút liền không có kết nối TCP nào đang mở và gần như không dùng CPU. Không chặn, chạy lại lệnh là có lại.
+- **Chặn AdGuard chạy nền**: `launchctl disable` rồi `bootout` hai mục đăng nhập của AdGuard (`TC3Q7MAJXF.com.adguard.safari.AdGuard.Helper`, `com.adguard.mac.adguard.loginhelper`) để nó không tự chạy lại sau khi đăng nhập. Không gỡ cài đặt gì. Tắt công tắc thì Loop bật lại hai mục đó (`launchctl enable`).
 
 Siri và Screen Time mở trang Cài đặt macOS tương ứng.
 
@@ -33,6 +43,6 @@ Cần macOS 13 trở lên và Xcode Command Line Tools.
 ./Tools/build.sh
 ```
 
-Mở **Loop.app** ở thư mục dự án. Bản build hỗ trợ cả Apple silicon và Intel. Loop xuất hiện trên thanh menu và ẩn icon Dock.
+Mở **Loop.app** ở thư mục dự án. Build ký ad-hoc và gắn yêu cầu chữ ký theo mã định danh của từng gói, nên quyền ghi màn hình đã cấp vẫn còn sau khi build lại. Lần đầu sau khi đổi sang cách ký này, hãy xóa Loop Capture khỏi danh sách Ghi màn hình rồi cấp lại. Bản build hỗ trợ cả Apple silicon và Intel. Loop xuất hiện trên thanh menu và ẩn icon Dock.
 
 Các tệp WAV có sẵn trong repo. Để tạo lại âm nền, chạy `python3 Tools/generate-sounds.py`.

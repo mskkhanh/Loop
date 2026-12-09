@@ -18,7 +18,7 @@ flags=(
 )
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox -framework Carbon \
-    Sources/main.m Sources/LoopBackground.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
+    Sources/main.m Sources/LoopBackground.m Sources/LoopGuard.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
     -o "$app/Contents/MacOS/Loop"
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
@@ -29,8 +29,14 @@ xcrun clang "${flags[@]}" -framework Cocoa -framework ScreenCaptureKit \
     Sources/LoopCapture.m Sources/LoopCaptureSource.m -o "$capture/Contents/MacOS/Loop Capture"
 
 /usr/bin/strip -x "$app/Contents/MacOS/Loop" "$menu/Contents/MacOS/Loop Menu" "$capture/Contents/MacOS/Loop Capture"
-/usr/bin/codesign --force --sign - "$menu"
-/usr/bin/codesign --force --sign - "$capture"
-/usr/bin/codesign --force --sign - "$app"
+# An ad-hoc signature normally changes with every build, and macOS then forgets the Screen Recording
+# permission. Pinning the designated requirement to the bundle identifier keeps the permission across builds.
+sign() {
+    /usr/bin/codesign --force --sign - \
+        --requirements "=designated => identifier \"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist")\"" "$1"
+}
+sign "$menu"
+sign "$capture"
+sign "$app"
 /usr/bin/ditto "$app" Loop.app
 printf '%s\n' "$PWD/Loop.app"

@@ -2,6 +2,7 @@
 #import <Carbon/Carbon.h>
 #import "LoopChannel.h"
 #import "LoopBackground.h"
+#import "LoopGuard.h"
 #import "LoopPlayback.h"
 
 static const OSType LoopHotKeySignature = 'Loop';
@@ -12,6 +13,7 @@ static const UInt32 LoopCaptureHotKeyID = 2;
 @property (nonatomic, strong) NSStatusItem *statusItem;
 @property (nonatomic, strong) LoopPlayback *playback;
 @property (nonatomic, strong) LoopBackground *background;
+@property (nonatomic, strong) LoopGuard *guard;
 @property (nonatomic, strong, nullable) NSTask *panel;
 @property (nonatomic, strong, nullable) NSTask *capture;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
@@ -43,6 +45,8 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
                                                    bundle:NSBundle.mainBundle];
     self.background = [LoopBackground new];
     [self.background applyDefaults];
+    self.guard = [LoopGuard new];
+    [self.guard start];
     self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:nil];
@@ -150,8 +154,11 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     NSString *command = request[@"command"];
     if ([command isEqual:@"backgroundSettings"]) {
         __weak LoopChannel *channel = self.channel;
+        LoopGuard *guard = self.guard;
         [self.background readState:^(NSArray *widgets) {
-            [channel send:@{@"widgets": widgets}];
+            [guard readState:^(NSArray *rules) {
+                [channel send:@{@"widgets": widgets, @"rules": rules}];
+            }];
         }];
     } else if ([command isEqual:@"setWidgetBlock"]) {
         NSString *identifier = request[@"id"];
@@ -160,6 +167,14 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         __weak LoopChannel *channel = self.channel;
         [self.background setBlocked:blocked.boolValue forWidget:identifier reply:^(NSArray *widgets, BOOL success) {
             [channel send:@{@"widgets": widgets, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
+        }];
+    } else if ([command isEqual:@"setGuardRule"]) {
+        NSString *identifier = request[@"id"];
+        NSNumber *enabled = request[@"enabled"];
+        if (![identifier isKindOfClass:NSString.class] || ![enabled isKindOfClass:NSNumber.class]) return;
+        __weak LoopChannel *channel = self.channel;
+        [self.guard setEnabled:enabled.boolValue forRule:identifier reply:^(NSArray *rules, BOOL success) {
+            [channel send:@{@"rules": rules, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
         }];
     } else if ([command isEqual:@"capture"]) {
         [self beginCapture];
