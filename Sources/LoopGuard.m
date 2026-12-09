@@ -9,8 +9,12 @@ static NSString *const SiriRule = @"siri";
 static NSString *const CuaRule = @"cuaDriver";
 static NSString *const LimaRule = @"lima";
 
-static NSString *const SiriPath = @"/System/Library/CoreServices/Siri.app/Contents/MacOS/Siri";
-static NSString *const SiriService = @"com.apple.Siri.agent";
+// Older macOS runs Siri.app from com.apple.Siri.agent, newer macOS runs "Siri AI" from com.apple.campo.
+static NSArray<NSString *> *SiriPaths(void) {
+    return @[@"/System/Library/CoreServices/Siri.app/Contents/MacOS/Siri",
+             @"/System/Applications/Siri AI.app/Contents/MacOS/Siri AI"];
+}
+static NSArray<NSString *> *SiriServices(void) { return @[@"com.apple.Siri.agent", @"com.apple.campo"]; }
 static NSString *const AssistantDomain = @"com.apple.assistant.support";
 static NSString *const AssistantKey = @"Assistant Enabled";
 static NSString *const SiriPreviousKey = @"Guard.siriPreviousAssistant";
@@ -76,8 +80,10 @@ static NSArray<NSDictionary *> *Snapshot(void) {
     return list;
 }
 
-static BOOL HasPath(NSArray<NSDictionary *> *processes, NSString *path) {
-    for (NSDictionary *process in processes) if ([process[@"path"] isEqual:path]) return YES;
+static BOOL IsSiri(NSDictionary *process) { return [SiriPaths() containsObject:process[@"path"]]; }
+
+static BOOL HasSiri(NSArray<NSDictionary *> *processes) {
+    for (NSDictionary *process in processes) if (IsSiri(process)) return YES;
     return NO;
 }
 
@@ -116,10 +122,19 @@ static uint64_t CPUNanoseconds(pid_t pid) {
     return (usage.ri_user_time + usage.ri_system_time) * timebase.numer / timebase.denom;
 }
 
+// Disabling keeps launchd from starting Siri again, bootout stops the copy that is running.
+// A plain SIGTERM is not enough: the services have KeepAlive and launchd restarts them.
+static void StopSiriServices(BOOL stop) {
+    for (NSString *name in SiriServices()) {
+        NSString *service = [NSString stringWithFormat:@"gui/%u/%@", getuid(), name];
+        RunTool(@"/bin/launchctl", @[stop ? @"disable" : @"enable", service], 10, NULL);
+        if (stop) RunTool(@"/bin/launchctl", @[@"bootout", service], 10, NULL);
+    }
+}
+
 static void ApplySiri(BOOL blocked) {
     NSUserDefaults *own = NSUserDefaults.standardUserDefaults;
     NSUserDefaults *assistant = [[NSUserDefaults alloc] initWithSuiteName:AssistantDomain];
-    NSString *service = [NSString stringWithFormat:@"gui/%u/%@", getuid(), SiriService];
     if (blocked) {
         // Remember the setting once so turning the rule off puts it back.
         if (![own objectForKey:SiriPreviousKey]) {
@@ -127,11 +142,9 @@ static void ApplySiri(BOOL blocked) {
             [own setObject:[current isKindOfClass:NSNumber.class] ? current : @(-1) forKey:SiriPreviousKey];
         }
         [assistant setBool:NO forKey:AssistantKey];
-        // Disabling keeps launchd from starting Siri again, bootout stops the copy that is running.
-        RunTool(@"/bin/launchctl", @[@"disable", service], 10, NULL);
-        RunTool(@"/bin/launchctl", @[@"bootout", service], 10, NULL);
+        StopSiriServices(YES);
     } else {
-        RunTool(@"/bin/launchctl", @[@"enable", service], 10, NULL);
+        StopSiriServices(NO);
         NSNumber *previous = [own objectForKey:SiriPreviousKey];
         if (!previous) return;
         if (previous.integerValue < 0) [assistant removeObjectForKey:AssistantKey];
@@ -224,9 +237,9 @@ static void StopLimaInstances(NSString *limactl) {
 }
 
 - (void)stopSiri:(NSArray<NSDictionary *> *)processes {
-    for (NSDictionary *process in processes) {
-        if ([process[@"path"] isEqual:SiriPath]) Terminate([process[@"pid"] intValue]);
-    }
+    if (!HasSiri(processes)) return;
+    StopSiriServices(YES);
+    for (NSDictionary *process in processes) if (IsSiri(process)) Terminate([process[@"pid"] intValue]);
 }
 
 - (void)checkCuaDriver:(NSArray<NSDictionary *> *)processes {
@@ -287,7 +300,7 @@ static void StopLimaInstances(NSString *limactl) {
 
 - (NSArray<NSDictionary *> *)states {
     NSArray *processes = Snapshot();
-    BOOL siri = HasPath(processes, SiriPath);
+    BOOL siri = HasSiri(processes);
     BOOL cua = NO;
     for (NSDictionary *process in processes) {
         if (IsCuaDriver(process) && ParentOf([process[@"pid"] intValue]) == 1) cua = YES;
