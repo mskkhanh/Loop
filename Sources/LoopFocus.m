@@ -45,6 +45,7 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSDate *_endsAt;
     NSTimer *_timer;
     BOOL _observing;
+    NSMutableSet<NSNumber *> *_knownPids;   // processes that were already there when the focus period began
     NSMutableDictionary<NSNumber *, NSDate *> *_attempts;
     NSString *_message;
     NSInteger _ticks;
@@ -154,9 +155,15 @@ static NSString *WeekdayLabel(NSDate *date) {
     if (self.working && !_observing) {
         [center addObserver:self selector:@selector(applicationLaunched:)
                        name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+        // The list of running apps changes before the launch notification comes, which is the earliest sign of a new app.
+        _knownPids = [NSMutableSet set];
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) [_knownPids addObject:@(app.processIdentifier)];
+        [NSWorkspace.sharedWorkspace addObserver:self forKeyPath:@"runningApplications" options:NSKeyValueObservingOptionNew context:NULL];
         _observing = YES;
     } else if (!self.working && _observing) {
         [center removeObserver:self name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+        [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications"];
+        _knownPids = nil;
         _observing = NO;
         [_attempts removeAllObjects];
     }
@@ -172,6 +179,7 @@ static NSString *WeekdayLabel(NSDate *date) {
         [self changed];
         return;
     }
+    [self quitNewApps];
     [self enforce];
     if (self.onTick) self.onTick();
     // The statistics grow with the running focus period, so an open window gets them again now and then.
@@ -227,7 +235,28 @@ static NSString *WeekdayLabel(NSDate *date) {
 #pragma mark Blocking
 
 - (void)applicationLaunched:(NSNotification *)notification {
+    [self quitNewApps];
     [self enforce];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (![keyPath isEqual:@"runningApplications"]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self quitNewApps]; });
+}
+
+// An app that is opened during focus is killed at once (SIGKILL), as early as it shows up. It has nothing unsaved yet.
+// The apps that were already running when the period began only get a normal quit request in enforce, so their
+// open documents are not lost.
+- (void)quitNewApps {
+    if (!self.working || !_knownPids) return;
+    NSSet *blocked = [NSSet setWithArray:[self.apps valueForKey:@"id"]];
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        NSNumber *pid = @(app.processIdentifier);
+        // The bundle id is not always known yet in the first moment, so the app is looked at again later.
+        if ([_knownPids containsObject:pid] || !app.bundleIdentifier) continue;
+        [_knownPids addObject:pid];
+        if (!app.terminated && [blocked containsObject:app.bundleIdentifier]) [app forceTerminate];
+    }
 }
 
 - (void)enforce {
