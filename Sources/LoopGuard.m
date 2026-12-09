@@ -8,7 +8,6 @@
 static NSString *const SiriRule = @"siri";
 static NSString *const CuaRule = @"cuaDriver";
 static NSString *const LimaRule = @"lima";
-static NSString *const StocksRule = @"stocks";
 
 // Older macOS runs Siri.app from com.apple.Siri.agent, newer macOS runs "Siri AI" from com.apple.campo.
 static NSArray<NSString *> *SiriPaths(void) {
@@ -28,7 +27,9 @@ static const uint64_t CuaBusyNanoseconds = 150 * NSEC_PER_MSEC;
 // Claude Code must stay gone for 30 seconds before the VMs stop, so a quick restart keeps them.
 static const int LimaGraceTicks = 2;
 
-static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule, StocksRule]; }
+static NSArray<NSString *> *Rules(void) {
+    return @[SiriRule, CuaRule, LimaRule, @"stocks", @"journal", @"screenTime"];
+}
 
 static NSString *DefaultsKey(NSString *rule) { return [@"Guard." stringByAppendingString:rule]; }
 
@@ -98,9 +99,16 @@ static BOOL IsClaudeCode(NSDictionary *process) {
     return [process[@"name"] isEqual:@"claude"] || [[process[@"path"] lastPathComponent] isEqual:@"claude"];
 }
 
-// The Stocks widget runs as an app extension of Stocks.app, hosted by macOS, not as a launchd service.
-static BOOL IsStocksWidget(NSDictionary *process) {
-    return [process[@"path"] containsString:@"/Stocks.app/Contents/PlugIns/StocksWidget.appex/"];
+// Widgets run as app extensions hosted by macOS, not as launchd services, so they are matched by path.
+// Rule id -> path inside the widget's app.
+static NSDictionary<NSString *, NSString *> *WidgetPaths(void) {
+    return @{@"stocks": @"/Stocks.app/Contents/PlugIns/StocksWidget.appex/",
+             @"journal": @"/Journal.app/Contents/PlugIns/JournalWidgets.appex/",
+             @"screenTime": @"/Screen Time.app/Contents/PlugIns/ScreenTimeWidget"};
+}
+
+static BOOL IsWidget(NSDictionary *process, NSString *rule) {
+    return [process[@"path"] containsString:WidgetPaths()[rule]];
 }
 
 static BOOL IsCuaDriver(NSDictionary *process) {
@@ -238,8 +246,9 @@ static void StopLimaInstances(NSString *limactl) {
 - (void)tick {
     NSArray *processes = Snapshot();
     if (RuleEnabled(SiriRule)) [self stopSiri:processes];
-    if (RuleEnabled(StocksRule)) {
-        for (NSDictionary *process in processes) if (IsStocksWidget(process)) Terminate([process[@"pid"] intValue]);
+    for (NSString *rule in WidgetPaths()) {
+        if (!RuleEnabled(rule)) continue;
+        for (NSDictionary *process in processes) if (IsWidget(process, rule)) Terminate([process[@"pid"] intValue]);
     }
     [self checkCuaDriver:processes];
     [self checkClaudeCode:processes];
@@ -315,9 +324,11 @@ static void StopLimaInstances(NSString *limactl) {
         if (IsCuaDriver(process) && ParentOf([process[@"pid"] intValue]) == 1) cua = YES;
     }
     BOOL lima = HasName(processes, @"limactl");
-    BOOL stocks = NO;
-    for (NSDictionary *process in processes) if (IsStocksWidget(process)) stocks = YES;
-    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima), StocksRule: @(stocks)};
+    NSMutableDictionary *running = [@{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima)} mutableCopy];
+    for (NSString *rule in WidgetPaths()) {
+        running[rule] = @NO;
+        for (NSDictionary *process in processes) if (IsWidget(process, rule)) running[rule] = @YES;
+    }
     NSMutableArray *states = [NSMutableArray array];
     for (NSString *rule in Rules()) {
         [states addObject:@{@"id": rule, @"enabled": @(RuleEnabled(rule)), @"running": running[rule]}];
