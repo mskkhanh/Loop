@@ -2,7 +2,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// Quits background processes that are not needed: Siri, an idle Cua Driver, Lima VMs left over from Claude Code and the Stocks, Journal, Screen Time and Home widgets.
+// Quits background processes that are not needed: Siri, an idle Cua Driver and Lima VMs left over from Claude Code.
 @interface LoopGuard : NSObject
 - (void)start;
 - (void)readState:(void (^)(NSArray<NSDictionary *> *))reply;

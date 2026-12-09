@@ -27,9 +27,7 @@ static const uint64_t CuaBusyNanoseconds = 150 * NSEC_PER_MSEC;
 // Claude Code must stay gone for 30 seconds before the VMs stop, so a quick restart keeps them.
 static const int LimaGraceTicks = 2;
 
-static NSArray<NSString *> *Rules(void) {
-    return @[SiriRule, CuaRule, LimaRule, @"stocks", @"journal", @"screenTime", @"home"];
-}
+static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule]; }
 
 static NSString *DefaultsKey(NSString *rule) { return [@"Guard." stringByAppendingString:rule]; }
 
@@ -97,21 +95,6 @@ static BOOL HasName(NSArray<NSDictionary *> *processes, NSString *name) {
 // Claude Code is the `claude` command, from the terminal installer or inside the Claude desktop app.
 static BOOL IsClaudeCode(NSDictionary *process) {
     return [process[@"name"] isEqual:@"claude"] || [[process[@"path"] lastPathComponent] isEqual:@"claude"];
-}
-
-// Widgets run as app extensions hosted by macOS, not as launchd services, so they are matched by path.
-// Rule id -> paths inside the widget's app.
-static NSDictionary<NSString *, NSArray<NSString *> *> *WidgetPaths(void) {
-    return @{@"stocks": @[@"/Stocks.app/Contents/PlugIns/StocksWidget.appex/"],
-             @"journal": @[@"/Journal.app/Contents/PlugIns/JournalWidgets.appex/"],
-             @"screenTime": @[@"/Screen Time.app/Contents/PlugIns/ScreenTimeWidget"],
-             @"home": @[@"/Home.app/Contents/PlugIns/HomeWidget.appex/",
-                        @"/Home.app/Contents/PlugIns/HomeEnergyWidgets"]};
-}
-
-static BOOL IsWidget(NSDictionary *process, NSString *rule) {
-    for (NSString *path in WidgetPaths()[rule]) if ([process[@"path"] containsString:path]) return YES;
-    return NO;
 }
 
 static BOOL IsCuaDriver(NSDictionary *process) {
@@ -249,10 +232,6 @@ static void StopLimaInstances(NSString *limactl) {
 - (void)tick {
     NSArray *processes = Snapshot();
     if (RuleEnabled(SiriRule)) [self stopSiri:processes];
-    for (NSString *rule in WidgetPaths()) {
-        if (!RuleEnabled(rule)) continue;
-        for (NSDictionary *process in processes) if (IsWidget(process, rule)) Terminate([process[@"pid"] intValue]);
-    }
     [self checkCuaDriver:processes];
     [self checkClaudeCode:processes];
 }
@@ -327,11 +306,7 @@ static void StopLimaInstances(NSString *limactl) {
         if (IsCuaDriver(process) && ParentOf([process[@"pid"] intValue]) == 1) cua = YES;
     }
     BOOL lima = HasName(processes, @"limactl");
-    NSMutableDictionary *running = [@{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima)} mutableCopy];
-    for (NSString *rule in WidgetPaths()) {
-        running[rule] = @NO;
-        for (NSDictionary *process in processes) if (IsWidget(process, rule)) running[rule] = @YES;
-    }
+    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima)};
     NSMutableArray *states = [NSMutableArray array];
     for (NSString *rule in Rules()) {
         [states addObject:@{@"id": rule, @"enabled": @(RuleEnabled(rule)), @"running": running[rule]}];

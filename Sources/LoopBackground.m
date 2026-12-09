@@ -8,20 +8,40 @@ typedef NS_ENUM(NSInteger, WidgetElection) {
     WidgetUnavailable, WidgetDefault, WidgetAllowed, WidgetBlocked
 };
 
-static NSArray<NSDictionary<NSString *, NSString *> *> *SupportedWidgets(void) {
+// Each widget is one switch. Its parts are the PlugInKit extensions (bundle id and executable) that belong to it.
+static NSDictionary *Part(NSString *bundle, NSString *path) { return @{@"bundle": bundle, @"path": path}; }
+
+static NSArray<NSDictionary *> *SupportedWidgets(void) {
+    NSString *apps = @"/System/Applications/";
+    NSString *core = @"/System/Library/CoreServices/";
     return @[
-        @{
-            @"id": @"reminders", @"bundle": @"com.apple.reminders.WidgetExtension",
-            @"path": @"/System/Applications/Reminders.app/Contents/PlugIns/RemindersWidgetExtension.appex/Contents/MacOS/RemindersWidgetExtension",
-        },
-        @{
-            @"id": @"notes", @"bundle": @"com.apple.Notes.WidgetExtension",
-            @"path": @"/System/Applications/Notes.app/Contents/PlugIns/com.apple.Notes.WidgetExtension.appex/Contents/MacOS/com.apple.Notes.WidgetExtension",
-        },
-        @{
-            @"id": @"journal", @"bundle": @"com.apple.journal.widgets.secure",
-            @"path": @"/System/Applications/Journal.app/Contents/PlugIns/JournalWidgetsSecure.appex/Contents/MacOS/JournalWidgetsSecure",
-        },
+        @{@"id": @"reminders", @"parts": @[
+            Part(@"com.apple.reminders.WidgetExtension",
+                 [apps stringByAppendingString:@"Reminders.app/Contents/PlugIns/RemindersWidgetExtension.appex/Contents/MacOS/RemindersWidgetExtension"])]},
+        @{@"id": @"notes", @"parts": @[
+            Part(@"com.apple.Notes.WidgetExtension",
+                 [apps stringByAppendingString:@"Notes.app/Contents/PlugIns/com.apple.Notes.WidgetExtension.appex/Contents/MacOS/com.apple.Notes.WidgetExtension"])]},
+        @{@"id": @"journal", @"parts": @[
+            Part(@"com.apple.journal.widgets.secure",
+                 [apps stringByAppendingString:@"Journal.app/Contents/PlugIns/JournalWidgetsSecure.appex/Contents/MacOS/JournalWidgetsSecure"]),
+            Part(@"com.apple.journal.widgets",
+                 [apps stringByAppendingString:@"Journal.app/Contents/PlugIns/JournalWidgets.appex/Contents/MacOS/JournalWidgets"])]},
+        @{@"id": @"stocks", @"parts": @[
+            Part(@"com.apple.stocks.widget",
+                 [apps stringByAppendingString:@"Stocks.app/Contents/PlugIns/StocksWidget.appex/Contents/MacOS/StocksWidget"])]},
+        @{@"id": @"screenTime", @"parts": @[
+            Part(@"com.apple.ScreenTimeWidgetApplication.ScreenTimeWidgetExtension",
+                 [core stringByAppendingString:@"Screen Time.app/Contents/PlugIns/ScreenTimeWidgetExtension.appex/Contents/MacOS/ScreenTimeWidgetExtension"]),
+            Part(@"com.apple.ScreenTimeWidgetApplication.ScreenTimeWidgetIntentsExtension",
+                 [core stringByAppendingString:@"Screen Time.app/Contents/PlugIns/ScreenTimeWidgetIntentsExtension.appex/Contents/MacOS/ScreenTimeWidgetIntentsExtension"])]},
+        @{@"id": @"photos", @"parts": @[
+            Part(@"com.apple.Photos.PhotosReliveWidget",
+                 [apps stringByAppendingString:@"Photos.app/Contents/PlugIns/PhotosReliveWidget.appex/Contents/MacOS/PhotosReliveWidget"])]},
+        @{@"id": @"home", @"parts": @[
+            Part(@"com.apple.Home.HomeWidget.Interactive",
+                 [apps stringByAppendingString:@"Home.app/Contents/PlugIns/HomeWidget.appex/Contents/MacOS/HomeWidget"]),
+            Part(@"com.apple.Home.HomeEnergyWidgets",
+                 [apps stringByAppendingString:@"Home.app/Contents/PlugIns/HomeEnergyWidgetsExtension.appex/Contents/MacOS/HomeEnergyWidgetsExtension"])]},
     ];
 }
 
@@ -72,38 +92,46 @@ static NSArray<NSNumber *> *WidgetProcesses(NSString *path) {
     return matches;
 }
 
+// Ignores or uses every installed part of the widget. NO when no part could be changed.
 static BOOL ApplyElection(NSDictionary *widget, BOOL blocked) {
-    NSString *bundle = widget[@"bundle"];
-    NSString *path = widget[@"path"];
-    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return NO;
-    WidgetElection before = Election(bundle);
-    if (before == WidgetUnavailable) return NO;
-    WidgetElection desired = blocked ? WidgetBlocked : WidgetAllowed;
-    if (before != desired) {
-        if (!RunPlugInKit(@[@"-e", blocked ? @"ignore" : @"use", @"-i", bundle]) ||
-            Election(bundle) != desired) return NO;
-    }
+    BOOL any = NO;
+    for (NSDictionary *part in widget[@"parts"]) {
+        NSString *bundle = part[@"bundle"];
+        NSString *path = part[@"path"];
+        if (![NSFileManager.defaultManager fileExistsAtPath:path]) continue;
+        WidgetElection before = Election(bundle);
+        if (before == WidgetUnavailable) continue;
+        WidgetElection desired = blocked ? WidgetBlocked : WidgetAllowed;
+        if (before != desired) {
+            if (!RunPlugInKit(@[@"-e", blocked ? @"ignore" : @"use", @"-i", bundle]) ||
+                Election(bundle) != desired) return NO;
+        }
+        any = YES;
 
-    if (blocked) {
-        for (NSNumber *pid in WidgetProcesses(path)) {
-            char actual[PROC_PIDPATHINFO_MAXSIZE];
-            if (proc_pidpath(pid.intValue, actual, sizeof actual) > 0 &&
-                strcmp(actual, path.fileSystemRepresentation) == 0) kill(pid.intValue, SIGTERM);
+        if (blocked) {
+            for (NSNumber *pid in WidgetProcesses(path)) {
+                char actual[PROC_PIDPATHINFO_MAXSIZE];
+                if (proc_pidpath(pid.intValue, actual, sizeof actual) > 0 &&
+                    strcmp(actual, path.fileSystemRepresentation) == 0) kill(pid.intValue, SIGTERM);
+            }
         }
     }
-    return YES;
+    return any;
 }
 
 static NSArray<NSDictionary *> *ReadWidgets(void) {
     NSMutableArray *states = [NSMutableArray array];
     for (NSDictionary *widget in SupportedWidgets()) {
-        WidgetElection state = Election(widget[@"bundle"]);
-        [states addObject:@{
-            @"id": widget[@"id"],
-            @"available": @(state != WidgetUnavailable),
-            @"blocked": @(state == WidgetBlocked),
-            @"running": @(WidgetProcesses(widget[@"path"]).count != 0),
-        }];
+        BOOL available = NO, blocked = YES, running = NO;
+        for (NSDictionary *part in widget[@"parts"]) {
+            WidgetElection state = Election(part[@"bundle"]);
+            if (state == WidgetUnavailable) continue;
+            available = YES;
+            if (state != WidgetBlocked) blocked = NO;
+            if (WidgetProcesses(part[@"path"]).count != 0) running = YES;
+        }
+        [states addObject:@{@"id": widget[@"id"], @"available": @(available),
+                            @"blocked": @(available && blocked), @"running": @(running)}];
     }
     return states;
 }

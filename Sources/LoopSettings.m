@@ -27,15 +27,15 @@
         [self widgetRow:@"Lời nhắc" identifier:@"reminders"],
         [self widgetRow:@"Ghi chú" identifier:@"notes"],
         [self widgetRow:@"Nhật ký" identifier:@"journal"],
+        [self widgetRow:@"Chứng khoán" identifier:@"stocks"],
+        [self widgetRow:@"Screen Time" identifier:@"screenTime"],
+        [self widgetRow:@"Ảnh (Kỷ niệm)" identifier:@"photos"],
+        [self widgetRow:@"Nhà (Home)" identifier:@"home"],
     ]];
     NSBox *automation = [self groupWithRows:@[
         [self ruleRow:@"Chặn Siri chạy nền" identifier:@"siri"],
         [self ruleRow:@"Tắt Cua Driver khi không ai gọi" identifier:@"cuaDriver"],
         [self ruleRow:@"Tắt máy ảo khi thoát Claude Code" identifier:@"lima"],
-        [self ruleRow:@"Tắt widget Chứng khoán" identifier:@"stocks"],
-        [self ruleRow:@"Tắt widget Nhật ký" identifier:@"journal"],
-        [self ruleRow:@"Tắt widget Screen Time" identifier:@"screenTime"],
-        [self ruleRow:@"Tắt widget Nhà (Home)" identifier:@"home"],
     ]];
     NSBox *system = [self groupWithRows:@[
         [self systemRow:@"Siri" action:@selector(openSiri)],
@@ -180,9 +180,7 @@
 
 - (void)refreshRules:(NSArray<NSDictionary *> *)rules {
     NSDictionary *running = @{@"siri": @"Siri vẫn đang chạy", @"cuaDriver": @"Cua Driver đang chạy",
-                              @"lima": @"Máy ảo đang chạy", @"stocks": @"Widget Chứng khoán đang chạy",
-                              @"journal": @"Widget Nhật ký đang chạy", @"screenTime": @"Widget Screen Time đang chạy",
-                              @"home": @"Widget Nhà đang chạy"};
+                              @"lima": @"Máy ảo đang chạy"};
     for (NSDictionary *rule in rules) {
         NSString *identifier = rule[@"id"];
         NSSwitch *toggle = self.switches[identifier];
