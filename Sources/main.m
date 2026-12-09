@@ -9,9 +9,11 @@
 static const OSType LoopHotKeySignature = 'Loop';
 static const UInt32 LoopPlaybackHotKeyID = 1;
 static const UInt32 LoopCaptureHotKeyID = 2;
+static const UInt32 LoopFocusHotKeyID = 3;
 
 @interface LoopAgent : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
+@property (nonatomic, strong) NSStatusItem *focusItem;
 @property (nonatomic, strong) LoopPlayback *playback;
 @property (nonatomic, strong) LoopBackground *background;
 @property (nonatomic, strong) LoopGuard *guard;
@@ -21,6 +23,8 @@ static const UInt32 LoopCaptureHotKeyID = 2;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
 @property (nonatomic) BOOL closingPanel;
 @property (nonatomic) BOOL capturePending;
+@property (nonatomic) BOOL focusPending;
+@property (nonatomic) BOOL panelIsFocus;
 - (void)beginCapture;
 @end
 
@@ -32,6 +36,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     LoopAgent *agent = (__bridge LoopAgent *)context;
     if (hotKey.id == LoopPlaybackHotKeyID) [agent.playback togglePlayback];
     else if (hotKey.id == LoopCaptureHotKeyID) [agent beginCapture];
+    else if (hotKey.id == LoopFocusHotKeyID) [agent.focus toggle];
     else return eventNotHandledErr;
     return noErr;
 }
@@ -40,6 +45,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     EventHandlerRef _hotKeyHandler;
     EventHotKeyRef _playbackHotKey;
     EventHotKeyRef _captureHotKey;
+    EventHotKeyRef _focusHotKey;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -60,6 +66,17 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     button.target = self;
     button.action = @selector(togglePanel:);
 
+    // Pomodoro has its own button in the menu bar. It shows the countdown while a period runs.
+    self.focusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *focusButton = self.focusItem.button;
+    NSImage *timer = [NSImage imageWithSystemSymbolName:@"timer" accessibilityDescription:nil];
+    timer.template = YES;
+    focusButton.image = timer;
+    focusButton.accessibilityLabel = @"Pomodoro";
+    focusButton.toolTip = @"Pomodoro (⌥⌘2 bắt đầu hoặc tạm dừng)";
+    focusButton.target = self;
+    focusButton.action = @selector(toggleFocusWindow:);
+
     __weak LoopAgent *weakSelf = self;
     self.playback.onChange = ^{ [weakSelf sendState]; };
     self.focus.onChange = ^{ [weakSelf focusChanged]; };
@@ -73,7 +90,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
 // The countdown sits next to the icon in the menu bar while a Pomodoro period runs.
 - (void)showFocusTime {
-    NSStatusBarButton *button = self.statusItem.button;
+    NSStatusBarButton *button = self.focusItem.button;
     NSString *title = self.focus.statusTitle;
     button.title = title ?: @"";
     button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
@@ -99,6 +116,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     status = RegisterEventHotKey(kVK_ANSI_1, optionKey | cmdKey, hotKey, target,
                                  kEventHotKeyExclusive, &_playbackHotKey);
     if (status != noErr) NSLog(@"Loop could not register ⌥⌘1 (%d)", (int)status);
+    EventHotKeyID focusKey = {LoopHotKeySignature, LoopFocusHotKeyID};
+    status = RegisterEventHotKey(kVK_ANSI_2, optionKey | cmdKey, focusKey, target,
+                                 kEventHotKeyExclusive, &_focusHotKey);
+    if (status != noErr) NSLog(@"Loop could not register ⌥⌘2 (%d)", (int)status);
     if (![self registerCaptureShortcut]) {
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
             selector:@selector(applicationExited:) name:NSWorkspaceDidTerminateApplicationNotification object:nil];
@@ -242,6 +263,21 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)showPanel {
+    [self launchPanelForFocus:NO];
+}
+
+// The Pomodoro button opens only the Pomodoro window. When the music panel is open, it closes first.
+- (void)toggleFocusWindow:(NSStatusBarButton *)sender {
+    if (self.panel.isRunning) {
+        self.focusPending = !self.panelIsFocus;
+        self.closingPanel = YES;
+        [self.channel send:@{@"close": @YES}];
+    } else {
+        [self launchPanelForFocus:YES];
+    }
+}
+
+- (void)launchPanelForFocus:(BOOL)focus {
     if (self.panel.isRunning || self.capture.isRunning) return;
     [self applicationExited:nil];
 
@@ -255,7 +291,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
     NSTask *panel = [NSTask new];
     panel.executableURL = executable;
-    panel.arguments = @[NSStringFromRect(anchor)];
+    panel.arguments = focus ? @[NSStringFromRect(anchor), @"--focus"] : @[NSStringFromRect(anchor)];
     NSPipe *commands = [NSPipe pipe];
     NSPipe *updates = [NSPipe pipe];
     panel.standardOutput = commands;
@@ -279,7 +315,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             agent.channel = nil;
             agent.panel = nil;
             agent.closingPanel = NO;
-            if (agent.capturePending) [agent beginCapture];
+            if (agent.focusPending) {
+                agent.focusPending = NO;
+                [agent launchPanelForFocus:YES];
+            } else if (agent.capturePending) [agent beginCapture];
         });
     };
 
@@ -292,6 +331,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.panel = panel;
     self.channel = channel;
     self.closingPanel = NO;
+    self.panelIsFocus = focus;
 }
 
 - (NSRect)panelAnchor {
@@ -316,6 +356,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 - (void)applicationWillTerminate:(NSNotification *)notification {
     if (_playbackHotKey) UnregisterEventHotKey(_playbackHotKey);
     if (_captureHotKey) UnregisterEventHotKey(_captureHotKey);
+    if (_focusHotKey) UnregisterEventHotKey(_focusHotKey);
     if (_hotKeyHandler) RemoveEventHandler(_hotKeyHandler);
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     if (self.capture.isRunning) [self.capture terminate];

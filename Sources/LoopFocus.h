@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, nullable) NSString *statusTitle;
 - (void)resume;
 - (NSDictionary *)state;
+// Start, pause or continue. This is what the ⌥⌘2 shortcut does.
+- (void)toggle;
 - (void)handleCommand:(NSDictionary *)request;
 @end
 

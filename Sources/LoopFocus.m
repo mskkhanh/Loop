@@ -7,6 +7,8 @@ static NSString *const AppsKey = @"Focus.apps";
 static NSString *const PhaseKey = @"Focus.phase";
 static NSString *const StartKey = @"Focus.startedAt";
 static NSString *const EndKey = @"Focus.endsAt";
+static NSString *const PausedKey = @"Focus.paused";
+static NSString *const RemainingKey = @"Focus.remaining";
 static NSString *const HistoryKey = @"Focus.history";
 
 static NSString *const PhaseIdle = @"idle";
@@ -45,6 +47,8 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSMutableDictionary<NSNumber *, NSDate *> *_attempts;
     NSString *_message;
     NSInteger _ticks;
+    BOOL _paused;                 // the period keeps its phase, but the clock and the blocking are stopped
+    NSTimeInterval _remaining;    // seconds left while paused
 }
 
 - (instancetype)init {
@@ -57,7 +61,12 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSString *phase = [_defaults stringForKey:PhaseKey];
     NSDate *start = [NSDate dateWithTimeIntervalSince1970:[_defaults doubleForKey:StartKey]];
     NSDate *end = [NSDate dateWithTimeIntervalSince1970:[_defaults doubleForKey:EndKey]];
-    if (([phase isEqual:PhaseWork] || [phase isEqual:PhaseBreak]) && end.timeIntervalSinceNow > 0) {
+    BOOL running = [phase isEqual:PhaseWork] || [phase isEqual:PhaseBreak];
+    if (running && [_defaults boolForKey:PausedKey]) {
+        _phase = phase;
+        _paused = YES;
+        _remaining = MAX(1.0, [_defaults doubleForKey:RemainingKey]);
+    } else if (running && end.timeIntervalSinceNow > 0) {
         _phase = phase;
         _startedAt = start;
         _endsAt = end;
@@ -93,7 +102,7 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [apps isKindOfClass:NSArray.class] ? apps : @[];
 }
 
-- (BOOL)working { return [_phase isEqual:PhaseWork]; }
+- (BOOL)working { return !_paused && [_phase isEqual:PhaseWork]; }
 
 - (void)changed {
     if (self.onChange) self.onChange();
@@ -103,6 +112,7 @@ static NSString *WeekdayLabel(NSDate *date) {
 
 - (void)begin:(NSString *)phase {
     _phase = phase;
+    _paused = NO;
     _startedAt = NSDate.date;
     _endsAt = [NSDate dateWithTimeIntervalSinceNow:60.0 * ([phase isEqual:PhaseWork] ? self.workMinutes : self.breakMinutes)];
     [_defaults setObject:phase forKey:PhaseKey];
@@ -114,8 +124,11 @@ static NSString *WeekdayLabel(NSDate *date) {
 
 - (void)clear {
     _phase = PhaseIdle;
+    _paused = NO;
     _startedAt = nil;
     _endsAt = nil;
+    [_defaults removeObjectForKey:PausedKey];
+    [_defaults removeObjectForKey:RemainingKey];
     [_defaults removeObjectForKey:PhaseKey];
     [_defaults removeObjectForKey:StartKey];
     [_defaults removeObjectForKey:EndKey];
@@ -124,7 +137,7 @@ static NSString *WeekdayLabel(NSDate *date) {
 
 // The timer runs only while a period runs, and apps are watched only while it is a focus period.
 - (void)refreshRuntime {
-    BOOL running = ![_phase isEqual:PhaseIdle];
+    BOOL running = ![_phase isEqual:PhaseIdle] && !_paused;
     if (running && !_timer) {
         __weak LoopFocus *weakSelf = self;
         _timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
@@ -163,6 +176,43 @@ static NSString *WeekdayLabel(NSDate *date) {
 
 - (void)start {
     if ([_phase isEqual:PhaseIdle]) [self begin:PhaseWork];
+}
+
+// Pause keeps what is left of the period. Focus time so far is counted now, and apps are not blocked while paused.
+- (void)pause {
+    if ([_phase isEqual:PhaseIdle] || _paused) return;
+    if (self.working) [self recordFinished:NO];
+    _remaining = MAX(1.0, _endsAt.timeIntervalSinceNow);
+    _paused = YES;
+    _startedAt = nil;
+    _endsAt = nil;
+    [_defaults setBool:YES forKey:PausedKey];
+    [_defaults setDouble:_remaining forKey:RemainingKey];
+    [_defaults removeObjectForKey:StartKey];
+    [_defaults removeObjectForKey:EndKey];
+    [self refreshRuntime];
+}
+
+- (void)unpause {
+    if (!_paused) return;
+    _paused = NO;
+    _startedAt = NSDate.date;
+    _endsAt = [NSDate dateWithTimeIntervalSinceNow:_remaining];
+    [_defaults removeObjectForKey:PausedKey];
+    [_defaults removeObjectForKey:RemainingKey];
+    [_defaults setDouble:_startedAt.timeIntervalSince1970 forKey:StartKey];
+    [_defaults setDouble:_endsAt.timeIntervalSince1970 forKey:EndKey];
+    [self refreshRuntime];
+    [self enforce];
+}
+
+// Starts a new period, pauses a running one, or continues a paused one.
+- (void)toggle {
+    _message = nil;
+    if ([_phase isEqual:PhaseIdle]) [self start];
+    else if (_paused) [self unpause];
+    else [self pause];
+    [self changed];
 }
 
 - (void)stop {
@@ -271,13 +321,14 @@ static NSString *WeekdayLabel(NSDate *date) {
 
 - (nullable NSString *)statusTitle {
     if ([_phase isEqual:PhaseIdle]) return nil;
-    NSInteger left = MAX(0, (NSInteger)ceil(_endsAt.timeIntervalSinceNow));
+    NSInteger left = MAX(0, (NSInteger)ceil(_paused ? _remaining : _endsAt.timeIntervalSinceNow));
     NSString *time = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
+    if (_paused) return [@"⏸ " stringByAppendingString:time];
     return self.working ? time : [@"Nghỉ " stringByAppendingString:time];
 }
 
 - (NSDictionary *)state {
-    return @{@"phase": _phase, @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
+    return @{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
              @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
              @"stats": self.statistics, @"message": _message ?: @""};
 }
@@ -285,8 +336,9 @@ static NSString *WeekdayLabel(NSDate *date) {
 - (void)handleCommand:(NSDictionary *)request {
     NSString *command = request[@"command"];
     _message = nil;
-    if ([command isEqual:@"focusStart"]) {
-        [self start];
+    if ([command isEqual:@"focusToggle"]) {
+        [self toggle];
+        return;
     } else if ([command isEqual:@"focusStop"]) {
         [self stop];
     } else if ([command isEqual:@"focusMinutes"]) {
