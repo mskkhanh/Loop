@@ -1,6 +1,6 @@
 #import "LoopFocusOverlay.h"
 
-static const CGFloat PillHeight = 30, PillPadding = 14, GapBelowBar = 4;
+static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 3;
 
 @implementation LoopFocusOverlay {
     NSPanel *_panel;
@@ -30,9 +30,9 @@ static const CGFloat PillHeight = 30, PillPadding = 14, GapBelowBar = 4;
     _panel.contentView = pill;
 
     _label = [NSTextField labelWithString:@""];
-    _label.font = [NSFont monospacedDigitSystemFontOfSize:15 weight:NSFontWeightMedium];
+    _label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
     _label.alignment = NSTextAlignmentCenter;
-    _label.frame = NSMakeRect(0, 0, 100, 20);
+    _label.frame = NSMakeRect(0, 0, 100, 14);
     [pill addSubview:_label];
     _panel.accessibilityLabel = @"Đồng hồ Pomodoro";
 
