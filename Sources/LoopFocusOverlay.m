@@ -21,6 +21,12 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
         owner:self userInfo:nil]];
 }
 
+// AppKit does not call updateTrackingAreas for this panel by itself, so the area is made when the pill gets its window.
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    [self updateTrackingAreas];
+}
+
 - (void)mouseEntered:(NSEvent *)event { if (self.onHover) self.onHover(YES); }
 - (void)mouseExited:(NSEvent *)event { if (self.onHover) self.onHover(NO); }
 @end
@@ -57,6 +63,7 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
     pill.layer.cornerRadius = PillHeight / 2;
     pill.onHover = ^(BOOL inside) { [weakSelf hover:inside]; };
     _panel.contentView = pill;
+    [pill updateTrackingAreas];
 
     _label = [NSTextField labelWithString:@""];
     _label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
