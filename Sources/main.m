@@ -24,6 +24,8 @@ static const UInt32 LoopFocusHotKeyID = 3;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
 @property (nonatomic) BOOL closingPanel;
 @property (nonatomic) BOOL capturePending;
+@property (nonatomic) BOOL focusPending;
+@property (nonatomic) BOOL panelIsFocus;
 - (void)beginCapture;
 @end
 
@@ -70,6 +72,9 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.playback.onChange = ^{ [weakSelf sendState]; };
     self.focus.onChange = ^{ [weakSelf focusChanged]; };
     self.focus.onTick = ^{ [weakSelf showFocusTime]; };
+    self.focusOverlay.onOpen = ^{ [weakSelf openFocusWindow]; };
+    self.focusOverlay.onToggle = ^{ [weakSelf.focus toggle]; };
+    self.focusOverlay.onStop = ^{ [weakSelf.focus handleCommand:@{@"command": @"focusStop"}]; };
     [self.focus resume];
     [self registerShortcuts];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
@@ -248,6 +253,22 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)showPanel {
+    [self launchPanelForFocus:NO];
+}
+
+// The clock under the notch opens only the Pomodoro window. When the music panel is open, it closes first.
+- (void)openFocusWindow {
+    if (self.panel.isRunning && self.panelIsFocus) return;
+    if (self.panel.isRunning) {
+        self.focusPending = YES;
+        self.closingPanel = YES;
+        [self.channel send:@{@"close": @YES}];
+    } else {
+        [self launchPanelForFocus:YES];
+    }
+}
+
+- (void)launchPanelForFocus:(BOOL)focus {
     if (self.panel.isRunning || self.capture.isRunning) return;
     [self applicationExited:nil];
 
@@ -261,7 +282,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
     NSTask *panel = [NSTask new];
     panel.executableURL = executable;
-    panel.arguments = @[NSStringFromRect(anchor)];
+    panel.arguments = focus ? @[NSStringFromRect(anchor), @"--focus"] : @[NSStringFromRect(anchor)];
     NSPipe *commands = [NSPipe pipe];
     NSPipe *updates = [NSPipe pipe];
     panel.standardOutput = commands;
@@ -285,7 +306,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             agent.channel = nil;
             agent.panel = nil;
             agent.closingPanel = NO;
-            if (agent.capturePending) [agent beginCapture];
+            if (agent.focusPending) {
+                agent.focusPending = NO;
+                [agent launchPanelForFocus:YES];
+            } else if (agent.capturePending) [agent beginCapture];
         });
     };
 
@@ -298,6 +322,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.panel = panel;
     self.channel = channel;
     self.closingPanel = NO;
+    self.panelIsFocus = focus;
 }
 
 - (NSRect)panelAnchor {
