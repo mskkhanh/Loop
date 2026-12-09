@@ -13,7 +13,7 @@ static NSString *const PhaseIdle = @"idle";
 static NSString *const PhaseWork = @"work";
 static NSString *const PhaseBreak = @"break";
 
-static const NSInteger DefaultWork = 25, DefaultBreak = 5, MaxWork = 180, MaxBreak = 60, MaxApps = 50;
+static const NSInteger DefaultWork = 25, DefaultBreak = 5, MaxWork = 180, MaxBreak = 60, MaxApps = 8;
 // A running app that does not quit (for example one that asks to save a document) is asked again after this.
 static const NSTimeInterval RetrySeconds = 3;
 // A focus period stopped within this time does not count.
@@ -204,7 +204,7 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSMutableArray *apps = [self.apps mutableCopy];
     for (NSDictionary *app in apps) if ([app[@"id"] isEqual:identifier]) return;
     if (apps.count >= MaxApps) {
-        _message = @"Danh sách đã đầy.";
+        _message = @"Chỉ chặn tối đa 8 app.";
         return;
     }
     NSString *name = [NSFileManager.defaultManager displayNameAtPath:path];

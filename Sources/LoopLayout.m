@@ -46,6 +46,10 @@ NSBox *LoopGroup(NSArray<NSStackView *> *rows) {
 NSStackView *LoopRow(NSString *name, NSView *control, NSTextField *status) {
     NSTextField *label = [NSTextField labelWithString:name];
     label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    // A long name is cut instead of widening the window.
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *labels = [NSStackView stackViewWithViews:status ? @[label, status] : @[label]];
     labels.orientation = NSUserInterfaceLayoutOrientationVertical;
     labels.alignment = NSLayoutAttributeLeading;
