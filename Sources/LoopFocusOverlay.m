@@ -38,6 +38,7 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
     NSTextField *_tipLabel;
     NSString *_task;
     BOOL _hovering;
+    NSTimer *_hoverTimer;      // a safety net: also looks at where the mouse is, 10 times a second, while the clock shows
 }
 
 - (instancetype)init {
@@ -101,12 +102,15 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
 }
 
 - (void)dealloc {
+    [_hoverTimer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)showTitle:(NSString *)title task:(NSString *)task {
     if (!title) {
         _hovering = NO;
+        [_hoverTimer invalidate];
+        _hoverTimer = nil;
         [_tipPanel orderOut:nil];
         [_panel orderOut:nil];
         return;
@@ -121,7 +125,19 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
     [_panel setContentSize:size];
     [self place];
     [_panel orderFrontRegardless];
+    if (!_hoverTimer) {
+        __weak LoopFocusOverlay *weakSelf = self;
+        _hoverTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+            [weakSelf checkMouse];
+        }];
+    }
     if (_hovering) [self showTip];   // follows a change of the task or of the clock width
+}
+
+// The same as the tracking area, in case macOS does not deliver the enter and exit events to this panel.
+- (void)checkMouse {
+    BOOL inside = NSPointInRect(NSEvent.mouseLocation, NSInsetRect(_panel.frame, -1, -1));
+    if (inside != _hovering) [self hover:inside];
 }
 
 - (void)hover:(BOOL)inside {
