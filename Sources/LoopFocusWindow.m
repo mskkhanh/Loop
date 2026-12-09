@@ -145,6 +145,8 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     // Enter starts, or continues after a pause. It never pauses by accident while the timer runs.
     _taskField.target = self;
     _taskField.action = @selector(taskEntered);
+    // Only Enter runs the action, not leaving the field (Tab or a click elsewhere).
+    ((NSTextFieldCell *)_taskField.cell).sendsActionOnEndEditing = NO;
     NSView *top = _taskField;
 
     // Three small icons: the times, the statistics and the blocked apps.
