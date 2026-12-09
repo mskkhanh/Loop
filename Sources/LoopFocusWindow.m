@@ -376,8 +376,12 @@ static NSString *FormatShort(double seconds) {
     picker.canChooseDirectories = NO;
     picker.allowsMultipleSelection = YES;
     picker.showsTagField = NO;
+    // A window of its own, like the picker for adding music, which works from this helper. A sheet on the
+    // floating Pomodoro window did not show up.
+    picker.level = NSModalPanelWindowLevel;
+    [NSApp activateIgnoringOtherApps:YES];
     __weak LoopFocusWindow *weakSelf = self;
-    [picker beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+    [picker beginWithCompletionHandler:^(NSModalResponse result) {
         if (result != NSModalResponseOK) return;
         weakSelf.send(@{@"command": @"focusAddApps", @"paths": [picker.URLs valueForKey:@"path"]});
     }];
