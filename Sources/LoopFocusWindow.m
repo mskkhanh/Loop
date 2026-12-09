@@ -409,9 +409,15 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 
 #pragma mark Actions
 
+// Enter starts (or continues) the Pomodoro and closes the window. While a period already runs it only closes.
 - (void)taskEntered {
     NSString *phase = self.state[@"phase"] ?: @"idle";
     if ([phase isEqual:@"idle"] || [self.state[@"paused"] boolValue]) self.send(@{@"command": @"focusToggle"});
+    // A moment later, so the commands above are on their way before this helper quits with its window.
+    __weak LoopFocusWindow *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf.window close];
+    });
 }
 
 - (void)tabClicked:(NSButton *)sender {
