@@ -1,4 +1,5 @@
 #import "LoopFocus.h"
+#import <signal.h>
 #import <AppKit/AppKit.h>
 
 static NSString *const WorkMinutesKey = @"Focus.workMinutes";
@@ -104,6 +105,10 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [apps isKindOfClass:NSArray.class] ? apps : @[];
 }
 
+- (void)dealloc {
+    if (_observing) [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications"];
+}
+
 - (NSString *)phase { return _phase; }
 - (BOOL)paused { return _paused; }
 
@@ -151,8 +156,10 @@ static NSString *WeekdayLabel(NSDate *date) {
         [_timer invalidate];
         _timer = nil;
     }
+    // The list of known processes lasts through a pause, so an app opened during a pause is still new when the clock continues.
+    BOOL watching = [_phase isEqual:PhaseWork];
     NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
-    if (self.working && !_observing) {
+    if (watching && !_observing) {
         [center addObserver:self selector:@selector(applicationLaunched:)
                        name:NSWorkspaceDidLaunchApplicationNotification object:nil];
         // The list of running apps changes before the launch notification comes, which is the earliest sign of a new app.
@@ -160,7 +167,7 @@ static NSString *WeekdayLabel(NSDate *date) {
         for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) [_knownPids addObject:@(app.processIdentifier)];
         [NSWorkspace.sharedWorkspace addObserver:self forKeyPath:@"runningApplications" options:NSKeyValueObservingOptionNew context:NULL];
         _observing = YES;
-    } else if (!self.working && _observing) {
+    } else if (!watching && _observing) {
         [center removeObserver:self name:NSWorkspaceDidLaunchApplicationNotification object:nil];
         [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications"];
         _knownPids = nil;
@@ -244,7 +251,8 @@ static NSString *WeekdayLabel(NSDate *date) {
     dispatch_async(dispatch_get_main_queue(), ^{ [self quitNewApps]; });
 }
 
-// An app that is opened during focus is killed at once (SIGKILL), as early as it shows up. It has nothing unsaved yet.
+// An app that is opened during focus is killed at once with SIGKILL, as early as it shows up. (forceTerminate was
+// measured to send only SIGTERM here, which an app can ignore, so the signal is sent directly.) It has nothing unsaved yet.
 // The apps that were already running when the period began only get a normal quit request in enforce, so their
 // open documents are not lost.
 - (void)quitNewApps {
@@ -255,7 +263,7 @@ static NSString *WeekdayLabel(NSDate *date) {
         // The bundle id is not always known yet in the first moment, so the app is looked at again later.
         if ([_knownPids containsObject:pid] || !app.bundleIdentifier) continue;
         [_knownPids addObject:pid];
-        if (!app.terminated && [blocked containsObject:app.bundleIdentifier]) [app forceTerminate];
+        if (!app.terminated && [blocked containsObject:app.bundleIdentifier]) kill(app.processIdentifier, SIGKILL);
     }
 }
 
