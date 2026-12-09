@@ -44,6 +44,7 @@ Trong menu **…**, mở **Pomodoro…** để hẹn giờ tập trung và chọ
 - Thời lượng tập trung (1–180 phút, mặc định 25) và nghỉ (1–60 phút, mặc định 5) chỉnh bằng nút tăng giảm. Giữ nút để đổi nhanh. Thời lượng mới áp dụng từ lần đếm kế tiếp.
 - **App bị chặn khi tập trung**: Loop không chặn đồng loạt. Chỉ các app trong danh sách mới bị chặn. Bấm **Chọn…** để thêm app từ thư mục Applications, bấm ✕ để bỏ. Khi bắt đầu giờ tập trung, Loop đóng các app đó, và đóng lại ngay nếu bạn mở trong giờ này (Loop kiểm tra mỗi giây và khi có app mở). Loop yêu cầu app thoát bình thường, không buộc thoát, nên app còn hỏi lưu tài liệu sẽ chưa đóng hẳn và Loop hỏi lại sau mỗi 3 giây. Giờ nghỉ và lúc tạm dừng mở lại bình thường. Chặn tối đa 8 app. Không chặn được Loop và Finder.
 - **Thống kê**: Loop cộng thời gian tập trung theo ngày và hiện hôm nay, 7 ngày, 30 ngày, tổng cộng cùng biểu đồ cột 7 ngày gần nhất. Dừng hoặc tạm dừng giữa chừng vẫn tính phần thời gian đã tập trung (dưới 5 giây thì không tính). Số phiên chỉ đếm các giờ tập trung đã chạy hết. Dữ liệu chỉ nằm trên máy.
+- Bấm **Ctrl + Z** để chụp màn hình khi cửa sổ Pomodoro đang mở thì cửa sổ vẫn ở yên, nên chụp được cả nó.
 - Nếu đóng Loop giữa lúc đang đếm, lần mở sau Loop tiếp tục nếu chưa hết giờ.
 
 ## Build

@@ -133,7 +133,8 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
 - (void)beginCapture {
     if (self.capture.isRunning) return;
-    if (self.panel.isRunning) {
+    // The Pomodoro window stays open so that it can be captured too. The music panel closes first.
+    if (self.panel.isRunning && !self.panelIsFocus) {
         self.capturePending = YES;
         self.closingPanel = YES;
         [self.channel send:@{@"close": @YES}];
@@ -208,6 +209,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             [channel send:@{@"rules": rules, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
         }];
     } else if ([command isEqual:@"focusOpen"]) {
+        self.panelIsFocus = YES;
         [self.channel send:@{@"focus": self.focus.state}];
     } else if ([command hasPrefix:@"focus"]) {
         [self.focus handleCommand:request];
@@ -306,6 +308,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             agent.channel = nil;
             agent.panel = nil;
             agent.closingPanel = NO;
+            agent.panelIsFocus = NO;
             if (agent.focusPending) {
                 agent.focusPending = NO;
                 [agent launchPanelForFocus:YES];
