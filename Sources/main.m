@@ -73,8 +73,6 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.focus.onChange = ^{ [weakSelf focusChanged]; };
     self.focus.onTick = ^{ [weakSelf showFocusTime]; };
     self.focusOverlay.onOpen = ^{ [weakSelf openFocusWindow]; };
-    self.focusOverlay.onToggle = ^{ [weakSelf.focus toggle]; };
-    self.focusOverlay.onStop = ^{ [weakSelf.focus handleCommand:@{@"command": @"focusStop"}]; };
     [self.focus resume];
     [self registerShortcuts];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
