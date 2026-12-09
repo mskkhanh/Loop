@@ -93,7 +93,6 @@ static NSString *FormatShort(double seconds) {
 
     _send = [send copy];
     _state = @{};
-    _shownApps = @[];
     _statValues = [NSMutableDictionary dictionary];
     window.title = @"Pomodoro";
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -294,6 +293,7 @@ static NSString *FormatShort(double seconds) {
         [self showMinutes];
     }
     NSArray *apps = state[@"apps"] ?: @[];
+    // shownApps starts as nil, so an empty list is still drawn once. It holds the "Chọn…" button.
     if (![apps isEqual:self.shownApps]) {
         self.shownApps = apps;
         [self rebuildApps:apps];
