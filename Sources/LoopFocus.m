@@ -329,10 +329,14 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
 }
 
+- (NSString *)task {
+    return [_defaults stringForKey:TaskKey] ?: @"";
+}
+
 - (NSDictionary *)state {
     return @{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
              @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
-             @"task": [_defaults stringForKey:TaskKey] ?: @"", @"stats": self.statistics, @"message": _message ?: @""};
+             @"task": self.task, @"stats": self.statistics, @"message": _message ?: @""};
 }
 
 - (void)handleCommand:(NSDictionary *)request {

@@ -7,8 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LoopFocusOverlay : NSObject
 // A right-click on the clock opens the Pomodoro window.
 @property (nonatomic, copy, nullable) void (^onOpen)(void);
-// title nil hides the clock. phase is "work" or "break".
-- (void)showTitle:(nullable NSString *)title phase:(NSString *)phase paused:(BOOL)paused;
+// title nil hides the clock. phase is "work" or "break". The task shows as a tooltip on the clock.
+- (void)showTitle:(nullable NSString *)title phase:(NSString *)phase paused:(BOOL)paused task:(nullable NSString *)task;
 @end
 
 NS_ASSUME_NONNULL_END

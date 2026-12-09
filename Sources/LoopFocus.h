@@ -12,6 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly, nullable) NSString *statusTitle;
 @property (nonatomic, readonly) NSString *phase;   // idle, work or break
 @property (nonatomic, readonly) BOOL paused;
+// The Focus task typed in the Pomodoro window, empty when there is none.
+@property (nonatomic, readonly) NSString *task;
 - (void)resume;
 - (NSDictionary *)state;
 // Start, pause or continue. This is what the ⌥⌘2 shortcut does.
