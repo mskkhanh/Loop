@@ -89,7 +89,8 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @property (nonatomic, strong) NSStackView *content;
 @property (nonatomic, strong) NSTextField *timeLabel;
 @property (nonatomic, strong) NSTextField *taskField;
-@property (nonatomic, strong) NSSegmentedControl *tabs;
+@property (nonatomic, copy) NSArray<NSButton *> *tabs;
+@property (nonatomic) NSInteger selectedTab;
 @property (nonatomic, strong) NSStackView *settingsPanel;
 @property (nonatomic, strong) NSStackView *appsPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
@@ -159,13 +160,25 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     // Three small icons: the times, the statistics and the blocked apps.
     NSArray<NSImage *> *icons = @[TabIcon(@"timer", @"Thời lượng"), TabIcon(@"chart.bar.fill", @"Thống kê"),
                                   TabIcon(@"nosign", @"App bị chặn")];
-    _tabs = [NSSegmentedControl segmentedControlWithImages:icons
-        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchTab)];
-    _tabs.selectedSegment = 0;
+    // Plain icons with no frame or background: the chosen one is only brighter.
     NSArray<NSString *> *tips = @[@"Thời lượng", @"Thống kê", @"App bị chặn"];
-    for (NSInteger i = 0; i < 3; i++) [_tabs setToolTip:tips[(NSUInteger)i] forSegment:i];
+    NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
+    for (NSInteger i = 0; i < 3; i++) {
+        NSButton *button = [NSButton buttonWithImage:icons[(NSUInteger)i] target:self action:@selector(tabClicked:)];
+        button.bordered = NO;
+        button.imagePosition = NSImageOnly;
+        button.tag = i;
+        button.toolTip = tips[(NSUInteger)i];
+        button.accessibilityLabel = tips[(NSUInteger)i];
+        [button.widthAnchor constraintEqualToConstant:34].active = YES;
+        [button.heightAnchor constraintEqualToConstant:26].active = YES;
+        [buttons addObject:button];
+    }
+    _tabs = buttons;
+    NSStackView *iconRow = [NSStackView stackViewWithViews:_tabs];
+    iconRow.spacing = 6;
     NSStackView *tabsRow = [NSStackView new];
-    [tabsRow setViews:@[_tabs] inGravity:NSStackViewGravityCenter];
+    [tabsRow setViews:@[iconRow] inGravity:NSStackViewGravityCenter];
 
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
@@ -199,6 +212,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 
     __weak LoopFocusWindow *weakSelf = self;
     _clock = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf updateClock]; }];
+    [self selectTab:0];
     [self updateClock];
     [self fit];
     [window center];
@@ -383,8 +397,15 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     self.send(@{@"command": @"focusToggle"});
 }
 
-- (void)switchTab {
-    NSInteger tab = self.tabs.selectedSegment;
+- (void)tabClicked:(NSButton *)sender {
+    [self selectTab:sender.tag];
+}
+
+- (void)selectTab:(NSInteger)tab {
+    self.selectedTab = tab;
+    for (NSButton *button in self.tabs) {
+        button.contentTintColor = button.tag == tab ? NSColor.labelColor : NSColor.tertiaryLabelColor;
+    }
     self.settingsPanel.hidden = tab != 0;
     self.statsPanel.hidden = tab != 1;
     self.appsPanel.hidden = tab != 2;
