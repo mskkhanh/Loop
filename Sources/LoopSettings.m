@@ -37,6 +37,7 @@
         [self ruleRow:@"Tắt Cua Driver khi không ai gọi" identifier:@"cuaDriver"],
         [self ruleRow:@"Tắt máy ảo khi thoát Claude Code" identifier:@"lima"],
         [self ruleRow:@"Khởi động lại Control Center khi phình to" identifier:@"controlCenter"],
+        [self ruleRow:@"Tắt tiến trình test bị bỏ quên" identifier:@"staleTests"],
     ]];
     NSBox *system = [self groupWithRows:@[
         [self systemRow:@"Siri" action:@selector(openSiri)],
@@ -182,7 +183,8 @@
 - (void)refreshRules:(NSArray<NSDictionary *> *)rules {
     NSDictionary *running = @{@"siri": @"Siri vẫn đang chạy", @"cuaDriver": @"Cua Driver đang chạy",
                               @"lima": @"Máy ảo đang chạy",
-                              @"controlCenter": @"Control Center đang trên 250 MB"};
+                              @"controlCenter": @"Control Center đang trên 250 MB",
+                              @"staleTests": @"Có tiến trình test bị bỏ quên"};
     for (NSDictionary *rule in rules) {
         NSString *identifier = rule[@"id"];
         NSSwitch *toggle = self.switches[identifier];

@@ -9,6 +9,7 @@ static NSString *const SiriRule = @"siri";
 static NSString *const CuaRule = @"cuaDriver";
 static NSString *const LimaRule = @"lima";
 static NSString *const ControlCenterRule = @"controlCenter";
+static NSString *const StaleTestsRule = @"staleTests";
 static NSString *const ControlCenterRestartKey = @"Guard.controlCenterRestarted";
 
 // Older macOS runs Siri.app from com.apple.Siri.agent, newer macOS runs "Siri AI" from com.apple.campo.
@@ -32,8 +33,10 @@ static const int LimaGraceTicks = 2;
 // and never more than once in 3 hours.
 static const uint64_t ControlCenterLimitBytes = 250ull * 1024 * 1024;
 static const NSTimeInterval ControlCenterGapSeconds = 3 * 60 * 60;
+// A test helper whose test run is gone (its parent is launchd) and that is over an hour old is left over.
+static const NSTimeInterval StaleTestSeconds = 60 * 60;
 
-static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule, ControlCenterRule]; }
+static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule, ControlCenterRule, StaleTestsRule]; }
 
 static NSString *DefaultsKey(NSString *rule) { return [@"Guard." stringByAppendingString:rule]; }
 
@@ -126,6 +129,15 @@ static uint64_t CPUNanoseconds(pid_t pid) {
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     return (usage.ri_user_time + usage.ri_system_time) * timebase.numer / timebase.denom;
+}
+
+static BOOL IsStaleTest(NSDictionary *process) {
+    if (![@[@"swiftpm-testing-helper", @"xctest"] containsObject:process[@"name"]]) return NO;
+    pid_t pid = [process[@"pid"] intValue];
+    struct proc_bsdinfo info = {0};
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info) return NO;
+    return info.pbi_uid == getuid() && info.pbi_ppid == 1 &&
+           NSDate.date.timeIntervalSince1970 - (NSTimeInterval)info.pbi_start_tvsec > StaleTestSeconds;
 }
 
 static BOOL IsControlCenter(NSDictionary *process) {
@@ -250,6 +262,10 @@ static void StopLimaInstances(NSString *limactl) {
     NSArray *processes = Snapshot();
     if (RuleEnabled(SiriRule)) [self stopSiri:processes];
     if (RuleEnabled(ControlCenterRule)) [self restartControlCenter:processes];
+    // Nothing is left to save in an orphaned test run, and it ignores SIGTERM when it is stuck.
+    if (RuleEnabled(StaleTestsRule)) {
+        for (NSDictionary *process in processes) if (IsStaleTest(process)) kill([process[@"pid"] intValue], SIGKILL);
+    }
     [self checkCuaDriver:processes];
     [self checkClaudeCode:processes];
 }
@@ -339,7 +355,10 @@ static void StopLimaInstances(NSString *limactl) {
     for (NSDictionary *process in processes) {
         if (IsControlCenter(process) && FootprintBytes([process[@"pid"] intValue]) >= ControlCenterLimitBytes) bloated = YES;
     }
-    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima), ControlCenterRule: @(bloated)};
+    BOOL stale = NO;
+    for (NSDictionary *process in processes) if (IsStaleTest(process)) stale = YES;
+    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima),
+                              ControlCenterRule: @(bloated), StaleTestsRule: @(stale)};
     NSMutableArray *states = [NSMutableArray array];
     for (NSString *rule in Rules()) {
         [states addObject:@{@"id": rule, @"enabled": @(RuleEnabled(rule)), @"running": running[rule]}];
