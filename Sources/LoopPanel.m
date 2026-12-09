@@ -173,6 +173,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, copy) void (^resize)(NSSize);
 @property (nonatomic, copy) void (^showPicker)(void);
 @property (nonatomic, copy) void (^showSettings)(void);
+@property (nonatomic, copy) void (^showFocus)(void);
 @property (nonatomic, strong) TrackTable *table;
 @property (nonatomic, strong) NSScrollView *scroll;
 @property (nonatomic, strong) NSTextField *emptyLabel;
@@ -441,6 +442,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
                                        action:@selector(startCapture) keyEquivalent:@""];
     capture.image = Icon(@"viewfinder");
     capture.target = self;
+    NSMenuItem *focus = [menu addItemWithTitle:@"Pomodoro…"
+                                        action:@selector(openFocus) keyEquivalent:@""];
+    focus.image = Icon(@"timer");
+    focus.target = self;
     NSMenuItem *settings = [menu addItemWithTitle:@"Tiến trình nền…"
                                         action:@selector(openBackgroundSettings) keyEquivalent:@""];
     settings.target = self;
@@ -458,6 +463,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     _showingMenu = YES;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:button];
     _showingMenu = NO;
+}
+
+- (void)openFocus {
+    if (self.showFocus) self.showFocus();
 }
 
 - (void)openBackgroundSettings {
@@ -516,7 +525,6 @@ static BOOL ScreenshotInProgress(void) {
 
 @interface LoopPanelApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic) NSRect anchor;
-@property (nonatomic) BOOL focusOnly;   // opened by the Pomodoro button: only the Pomodoro window
 @property (nonatomic, strong) LoopWindow *window;
 @property (nonatomic, strong) LoopPanel *controller;
 @property (nonatomic, strong) LoopChannel *channel;
@@ -553,6 +561,7 @@ static BOOL ScreenshotInProgress(void) {
     self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
     self.controller.showPicker = ^{ [weakSelf chooseFile]; };
     self.controller.showSettings = ^{ [weakSelf showBackgroundSettings]; };
+    self.controller.showFocus = ^{ [weakSelf showFocusWindow]; };
 
     [self.channel receive:^(NSDictionary *state) {
         LoopPanelApp *app = weakSelf;
@@ -565,7 +574,6 @@ static BOOL ScreenshotInProgress(void) {
             [app.focusWindow refresh:state[@"focus"]];
             return;
         }
-        if (app.focusOnly) return;
         NSArray *widgets = state[@"widgets"];
         NSArray *rules = state[@"rules"];
         if (widgets || rules) {
@@ -584,8 +592,7 @@ static BOOL ScreenshotInProgress(void) {
             [app.controller refresh];
         }
     }];
-    if (self.focusOnly) [self showFocusWindow];
-    else [self.channel send:@{@"ready": @YES}];
+    [self.channel send:@{@"ready": @YES}];
 }
 
 - (void)presentWindow {
@@ -719,12 +726,11 @@ static BOOL ScreenshotInProgress(void) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc < 2 || argc > 3) return 1;
+        if (argc != 2) return 1;
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         __attribute__((objc_precise_lifetime)) LoopPanelApp *delegate = [LoopPanelApp new];
         delegate.anchor = NSRectFromString(@(argv[1]));
-        delegate.focusOnly = argc == 3 && strcmp(argv[2], "--focus") == 0;
         app.delegate = delegate;
         [app run];
     }

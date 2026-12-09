@@ -14,7 +14,6 @@ static const UInt32 LoopFocusHotKeyID = 3;
 
 @interface LoopAgent : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
-@property (nonatomic, strong) NSStatusItem *focusItem;
 @property (nonatomic, strong) LoopPlayback *playback;
 @property (nonatomic, strong) LoopBackground *background;
 @property (nonatomic, strong) LoopGuard *guard;
@@ -25,8 +24,6 @@ static const UInt32 LoopFocusHotKeyID = 3;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
 @property (nonatomic) BOOL closingPanel;
 @property (nonatomic) BOOL capturePending;
-@property (nonatomic) BOOL focusPending;
-@property (nonatomic) BOOL panelIsFocus;
 - (void)beginCapture;
 @end
 
@@ -68,17 +65,6 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     button.toolTip = @"Loop";
     button.target = self;
     button.action = @selector(togglePanel:);
-
-    // Pomodoro has its own button in the menu bar. It shows the countdown while a period runs.
-    self.focusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    NSStatusBarButton *focusButton = self.focusItem.button;
-    NSImage *timer = [NSImage imageWithSystemSymbolName:@"timer" accessibilityDescription:nil];
-    timer.template = YES;
-    focusButton.image = timer;
-    focusButton.accessibilityLabel = @"Pomodoro";
-    focusButton.toolTip = @"Pomodoro (⌥⌘2 bắt đầu hoặc tạm dừng)";
-    focusButton.target = self;
-    focusButton.action = @selector(toggleFocusWindow:);
 
     __weak LoopAgent *weakSelf = self;
     self.playback.onChange = ^{ [weakSelf sendState]; };
@@ -262,21 +248,6 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)showPanel {
-    [self launchPanelForFocus:NO];
-}
-
-// The Pomodoro button opens only the Pomodoro window. When the music panel is open, it closes first.
-- (void)toggleFocusWindow:(NSStatusBarButton *)sender {
-    if (self.panel.isRunning) {
-        self.focusPending = !self.panelIsFocus;
-        self.closingPanel = YES;
-        [self.channel send:@{@"close": @YES}];
-    } else {
-        [self launchPanelForFocus:YES];
-    }
-}
-
-- (void)launchPanelForFocus:(BOOL)focus {
     if (self.panel.isRunning || self.capture.isRunning) return;
     [self applicationExited:nil];
 
@@ -290,7 +261,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
     NSTask *panel = [NSTask new];
     panel.executableURL = executable;
-    panel.arguments = focus ? @[NSStringFromRect(anchor), @"--focus"] : @[NSStringFromRect(anchor)];
+    panel.arguments = @[NSStringFromRect(anchor)];
     NSPipe *commands = [NSPipe pipe];
     NSPipe *updates = [NSPipe pipe];
     panel.standardOutput = commands;
@@ -314,10 +285,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             agent.channel = nil;
             agent.panel = nil;
             agent.closingPanel = NO;
-            if (agent.focusPending) {
-                agent.focusPending = NO;
-                [agent launchPanelForFocus:YES];
-            } else if (agent.capturePending) [agent beginCapture];
+            if (agent.capturePending) [agent beginCapture];
         });
     };
 
@@ -330,7 +298,6 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.panel = panel;
     self.channel = channel;
     self.closingPanel = NO;
-    self.panelIsFocus = focus;
 }
 
 - (NSRect)panelAnchor {
