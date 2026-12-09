@@ -66,6 +66,40 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 
 @end
 
+// A borderless text field draws its text at the top. This cell centres the text and the caret vertically.
+@interface LoopTaskCell : NSTextFieldCell
+@end
+
+@implementation LoopTaskCell
+- (NSRect)centered:(NSRect)rect {
+    CGFloat height = ceil([[NSLayoutManager new] defaultLineHeightForFont:self.font ?: [NSFont systemFontOfSize:13]]);
+    CGFloat extra = NSHeight(rect) - height;
+    if (extra > 0) {
+        rect.origin.y += floor(extra / 2);
+        rect.size.height = height;
+    }
+    return rect;
+}
+
+- (NSRect)drawingRectForBounds:(NSRect)rect { return [self centered:[super drawingRectForBounds:rect]]; }
+
+- (void)selectWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate
+                  start:(NSInteger)start length:(NSInteger)length {
+    [super selectWithFrame:[self centered:rect] inView:view editor:editor delegate:delegate start:start length:length];
+}
+
+- (void)editWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate event:(NSEvent *)event {
+    [super editWithFrame:[self centered:rect] inView:view editor:editor delegate:delegate event:event];
+}
+@end
+
+@interface LoopTaskField : NSTextField
+@end
+
+@implementation LoopTaskField
++ (Class)cellClass { return LoopTaskCell.class; }
+@end
+
 // Esc and ⌘W close the window, which has no close button.
 @interface LoopFocusFrame : NSWindow
 @end
@@ -134,7 +168,11 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     window.releasedWhenClosed = NO;
 
     // What this period is for. The caret starts here, so the task can be typed as soon as the window opens.
-    _taskField = [NSTextField textFieldWithString:@""];
+    _taskField = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
+    _taskField.editable = YES;
+    _taskField.selectable = YES;
+    ((NSTextFieldCell *)_taskField.cell).usesSingleLineMode = YES;
+    ((NSTextFieldCell *)_taskField.cell).scrollable = YES;
     _taskField.placeholderString = @"Focus task";
     _taskField.bordered = NO;
     _taskField.bezeled = NO;
