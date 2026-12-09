@@ -643,11 +643,15 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.focusWindow = [[LoopFocusWindow alloc] initWithSend:^(NSDictionary *request) {
         [channel send:request];
     }];
-    self.focusWindow.window.delegate = self;
+    NSWindow *window = self.focusWindow.window;
+    window.delegate = self;
+    // This helper starts in the background, so macOS may refuse to bring it forward. Without this the window
+    // opens behind the app in front.
+    window.level = NSFloatingWindowLevel;
     [self.window orderOut:nil];
-    if (@available(macOS 14.0, *)) [NSApp activate];
-    else [NSApp activateIgnoringOtherApps:YES];
+    [NSApp activateIgnoringOtherApps:YES];
     [self.focusWindow showWindow:nil];
+    [window orderFrontRegardless];
     [self.channel send:@{@"command": @"focusOpen"}];
 }
 
