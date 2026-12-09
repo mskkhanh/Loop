@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "LoopCaptureSource.h"
+#import "LoopEscape.h"
 
 typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic };
 typedef NS_ENUM(NSInteger, CaptureEdit) { CaptureEditNone, CaptureEditText, CaptureEditTail, CaptureEditTip };
@@ -910,6 +911,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         [NSApp terminate:nil];
         return;
     }
+    LoopTerminateOnEscape();
     [self activate];
     [(key ?: self.panels.firstObject) makeKeyWindow];
 }
