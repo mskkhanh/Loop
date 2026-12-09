@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <libproc.h>
 #import "LoopPlayback.h"
 #import "LoopChannel.h"
 #import "LoopFocusWindow.h"
@@ -485,6 +486,26 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 @end
 
+// True while the macOS screenshot tool (Shift-Command-3/4/5) is running. Using it moves the pointer
+// off the panel and clicks outside it, which would otherwise close the panel before it is captured.
+static BOOL ScreenshotInProgress(void) {
+    int bytes = proc_listallpids(NULL, 0);
+    if (bytes <= 0) return NO;
+    NSMutableData *buffer = [NSMutableData dataWithLength:(NSUInteger)bytes + 16 * sizeof(pid_t)];
+    bytes = proc_listallpids(buffer.mutableBytes, (int)buffer.length);
+    if (bytes <= 0) return NO;
+    const pid_t *pids = buffer.bytes;
+    for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
+        if (pids[i] <= 0) continue;
+        char name[2 * MAXCOMLEN + 1] = {0};
+        if (proc_name(pids[i], name, sizeof name) <= 0) continue;
+        if (!strcmp(name, "screencaptureui") || !strcmp(name, "screencapture") || !strcmp(name, "Screenshot")) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 @interface LoopWindow : NSPanel
 @end
 
@@ -583,7 +604,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
         if (NSPointInRect(NSEvent.mouseLocation, app.window.frame)) {
             app.pointerWasInside = YES;
-        } else if (app.pointerWasInside) {
+        } else if (app.pointerWasInside && !ScreenshotInProgress()) {
             [NSApp terminate:nil];
         }
     }];
@@ -619,7 +640,8 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
                 NSRect point = NSMakeRect(screenPoint.x, screenPoint.y, 0, 0);
                 screenPoint = [event.window convertRectToScreen:point].origin;
             }
-            if (!NSPointInRect(screenPoint, app.window.frame) && !NSPointInRect(screenPoint, app.anchor)) {
+            if (!NSPointInRect(screenPoint, app.window.frame) && !NSPointInRect(screenPoint, app.anchor) &&
+                !ScreenshotInProgress()) {
                 [NSApp terminate:nil];
             }
         }];
