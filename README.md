@@ -39,6 +39,6 @@ Cần macOS 13 trở lên và Xcode Command Line Tools.
 ./Tools/build.sh
 ```
 
-Mở **Loop.app** ở thư mục dự án. Bản build hỗ trợ cả Apple silicon và Intel. Loop xuất hiện trên thanh menu và ẩn icon Dock.
+Mở **Loop.app** ở thư mục dự án. Build ký ad-hoc và gắn yêu cầu chữ ký theo mã định danh của từng gói, nên quyền ghi màn hình đã cấp vẫn còn sau khi build lại. Lần đầu sau khi đổi sang cách ký này, hãy xóa Loop Capture khỏi danh sách Ghi màn hình rồi cấp lại. Bản build hỗ trợ cả Apple silicon và Intel. Loop xuất hiện trên thanh menu và ẩn icon Dock.
 
 Các tệp WAV có sẵn trong repo. Để tạo lại âm nền, chạy `python3 Tools/generate-sounds.py`.
