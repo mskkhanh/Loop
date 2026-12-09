@@ -20,6 +20,10 @@ static NSString *FormatShort(double seconds) {
                         : [NSString stringWithFormat:@"%.1fg", minutes / 60.0];
 }
 
+static NSImage *TabIcon(NSString *symbol, NSString *name) {
+    return [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:name];
+}
+
 // Bars for the last days. The last bar is today.
 @interface LoopBars : NSView
 @property (nonatomic, copy) NSArray<NSDictionary *> *days;
@@ -69,6 +73,7 @@ static NSString *FormatShort(double seconds) {
 @property (nonatomic, strong) NSTextField *timeLabel;
 @property (nonatomic, strong) NSSegmentedControl *tabs;
 @property (nonatomic, strong) NSStackView *settingsPanel;
+@property (nonatomic, strong) NSStackView *appsPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
 @property (nonatomic, strong) NSComboBox *workField;
 @property (nonatomic) NSInteger workMinutes;
@@ -109,9 +114,16 @@ static NSString *FormatShort(double seconds) {
     top.orientation = NSUserInterfaceLayoutOrientationVertical;
     top.alignment = NSLayoutAttributeCenterX;
 
-    _tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Cài đặt", @"Thống kê"]
+    // Three small icons: the times, the statistics and the blocked apps.
+    NSArray<NSImage *> *icons = @[TabIcon(@"timer", @"Thời lượng"), TabIcon(@"chart.bar.fill", @"Thống kê"),
+                                  TabIcon(@"nosign", @"App bị chặn")];
+    _tabs = [NSSegmentedControl segmentedControlWithImages:icons
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchTab)];
     _tabs.selectedSegment = 0;
+    NSArray<NSString *> *tips = @[@"Thời lượng", @"Thống kê", @"App bị chặn"];
+    for (NSInteger i = 0; i < 3; i++) [_tabs setToolTip:tips[(NSUInteger)i] forSegment:i];
+    NSStackView *tabsRow = [NSStackView new];
+    [tabsRow setViews:@[_tabs] inGravity:NSStackViewGravityCenter];
 
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
@@ -120,10 +132,12 @@ static NSString *FormatShort(double seconds) {
     _message.hidden = YES;
 
     _settingsPanel = [self buildSettings];
+    _appsPanel = [self buildApps];
+    _appsPanel.hidden = YES;
     _statsPanel = [self buildStats];
     _statsPanel.hidden = YES;
 
-    _content = [NSStackView stackViewWithViews:@[top, _tabs, _settingsPanel, _statsPanel, _message]];
+    _content = [NSStackView stackViewWithViews:@[top, tabsRow, _settingsPanel, _appsPanel, _statsPanel, _message]];
     _content.orientation = NSUserInterfaceLayoutOrientationVertical;
     _content.alignment = NSLayoutAttributeLeading;
     _content.spacing = 10;
@@ -135,10 +149,11 @@ static NSString *FormatShort(double seconds) {
         [_content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-16],
         [top.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_settingsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_appsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_statsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [tabsRow.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_message.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
     ]];
-    [_tabs.widthAnchor constraintEqualToAnchor:_content.widthAnchor].active = YES;
 
     __weak LoopFocusWindow *weakSelf = self;
     _clock = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf updateClock]; }];
@@ -175,19 +190,23 @@ static NSString *FormatShort(double seconds) {
         LoopRow(@"Tập trung", _workField, nil),
         LoopRow(@"Nghỉ", _breakField, nil),
     ]);
-    _appsHolder = [NSStackView new];
-    _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
-    NSTextField *durationsHeading = LoopHeading(@"Thời lượng");
-    NSTextField *appsHeading = LoopHeading(@"App bị chặn khi tập trung");
-    NSStackView *panel = [NSStackView stackViewWithViews:@[durationsHeading, durations, appsHeading, _appsHolder]];
+    NSStackView *panel = [NSStackView stackViewWithViews:@[LoopHeading(@"Thời lượng"), durations]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeLeading;
     panel.spacing = 6;
-    [panel setCustomSpacing:14 afterView:durations];
-    [NSLayoutConstraint activateConstraints:@[
-        [durations.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-        [_appsHolder.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-    ]];
+    [durations.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
+    return panel;
+}
+
+// The list of blocked apps. It shows only when its icon is chosen, to keep the window small.
+- (NSStackView *)buildApps {
+    _appsHolder = [NSStackView new];
+    _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
+    NSStackView *panel = [NSStackView stackViewWithViews:@[LoopHeading(@"App bị chặn khi tập trung"), _appsHolder]];
+    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
+    panel.alignment = NSLayoutAttributeLeading;
+    panel.spacing = 6;
+    [_appsHolder.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
     return panel;
 }
 
@@ -320,9 +339,10 @@ static NSString *FormatShort(double seconds) {
 }
 
 - (void)switchTab {
-    BOOL settings = self.tabs.selectedSegment == 0;
-    self.settingsPanel.hidden = !settings;
-    self.statsPanel.hidden = settings;
+    NSInteger tab = self.tabs.selectedSegment;
+    self.settingsPanel.hidden = tab != 0;
+    self.statsPanel.hidden = tab != 1;
+    self.appsPanel.hidden = tab != 2;
     [self fit];
 }
 
