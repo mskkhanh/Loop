@@ -8,6 +8,7 @@
 static NSString *const SiriRule = @"siri";
 static NSString *const CuaRule = @"cuaDriver";
 static NSString *const LimaRule = @"lima";
+static NSString *const StocksRule = @"stocks";
 
 // Older macOS runs Siri.app from com.apple.Siri.agent, newer macOS runs "Siri AI" from com.apple.campo.
 static NSArray<NSString *> *SiriPaths(void) {
@@ -27,7 +28,7 @@ static const uint64_t CuaBusyNanoseconds = 150 * NSEC_PER_MSEC;
 // Claude Code must stay gone for 30 seconds before the VMs stop, so a quick restart keeps them.
 static const int LimaGraceTicks = 2;
 
-static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule]; }
+static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule, StocksRule]; }
 
 static NSString *DefaultsKey(NSString *rule) { return [@"Guard." stringByAppendingString:rule]; }
 
@@ -95,6 +96,11 @@ static BOOL HasName(NSArray<NSDictionary *> *processes, NSString *name) {
 // Claude Code is the `claude` command, from the terminal installer or inside the Claude desktop app.
 static BOOL IsClaudeCode(NSDictionary *process) {
     return [process[@"name"] isEqual:@"claude"] || [[process[@"path"] lastPathComponent] isEqual:@"claude"];
+}
+
+// The Stocks widget runs as an app extension of Stocks.app, hosted by macOS, not as a launchd service.
+static BOOL IsStocksWidget(NSDictionary *process) {
+    return [process[@"path"] containsString:@"/Stocks.app/Contents/PlugIns/StocksWidget.appex/"];
 }
 
 static BOOL IsCuaDriver(NSDictionary *process) {
@@ -232,6 +238,9 @@ static void StopLimaInstances(NSString *limactl) {
 - (void)tick {
     NSArray *processes = Snapshot();
     if (RuleEnabled(SiriRule)) [self stopSiri:processes];
+    if (RuleEnabled(StocksRule)) {
+        for (NSDictionary *process in processes) if (IsStocksWidget(process)) Terminate([process[@"pid"] intValue]);
+    }
     [self checkCuaDriver:processes];
     [self checkClaudeCode:processes];
 }
@@ -306,7 +315,9 @@ static void StopLimaInstances(NSString *limactl) {
         if (IsCuaDriver(process) && ParentOf([process[@"pid"] intValue]) == 1) cua = YES;
     }
     BOOL lima = HasName(processes, @"limactl");
-    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima)};
+    BOOL stocks = NO;
+    for (NSDictionary *process in processes) if (IsStocksWidget(process)) stocks = YES;
+    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima), StocksRule: @(stocks)};
     NSMutableArray *states = [NSMutableArray array];
     for (NSString *rule in Rules()) {
         [states addObject:@{@"id": rule, @"enabled": @(RuleEnabled(rule)), @"running": running[rule]}];
