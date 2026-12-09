@@ -4,6 +4,7 @@
 #import <libproc.h>
 #import "LoopPlayback.h"
 #import "LoopChannel.h"
+#import "LoopFocusWindow.h"
 #import "LoopSettings.h"
 
 static const CGFloat PanelWidth = 318;
@@ -515,10 +516,12 @@ static BOOL ScreenshotInProgress(void) {
 
 @interface LoopPanelApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (nonatomic) NSRect anchor;
+@property (nonatomic) BOOL focusOnly;   // opened by the Pomodoro button: only the Pomodoro window
 @property (nonatomic, strong) LoopWindow *window;
 @property (nonatomic, strong) LoopPanel *controller;
 @property (nonatomic, strong) LoopChannel *channel;
 @property (nonatomic, strong, nullable) LoopSettings *settings;
+@property (nonatomic, strong, nullable) LoopFocusWindow *focusWindow;
 @property (nonatomic, strong, nullable) NSOpenPanel *picker;
 @property (nonatomic, strong, nullable) id monitor;
 @property (nonatomic, strong, nullable) NSTimer *pointerTimer;
@@ -558,6 +561,11 @@ static BOOL ScreenshotInProgress(void) {
             [NSApp terminate:nil];
             return;
         }
+        if (state[@"focus"]) {
+            [app.focusWindow refresh:state[@"focus"]];
+            return;
+        }
+        if (app.focusOnly) return;
         NSArray *widgets = state[@"widgets"];
         NSArray *rules = state[@"rules"];
         if (widgets || rules) {
@@ -576,7 +584,8 @@ static BOOL ScreenshotInProgress(void) {
             [app.controller refresh];
         }
     }];
-    [self.channel send:@{@"ready": @YES}];
+    if (self.focusOnly) [self showFocusWindow];
+    else [self.channel send:@{@"ready": @YES}];
 }
 
 - (void)presentWindow {
@@ -651,8 +660,25 @@ static BOOL ScreenshotInProgress(void) {
     [self.channel send:@{@"command": @"backgroundSettings"}];
 }
 
+- (void)showFocusWindow {
+    __weak LoopChannel *channel = self.channel;
+    self.focusWindow = [[LoopFocusWindow alloc] initWithSend:^(NSDictionary *request) {
+        [channel send:request];
+    }];
+    NSWindow *window = self.focusWindow.window;
+    window.delegate = self;
+    // This helper starts in the background, so macOS may refuse to bring it forward. Without this the window
+    // opens behind the app in front.
+    window.level = NSFloatingWindowLevel;
+    [self.window orderOut:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.focusWindow showWindow:nil];
+    [window orderFrontRegardless];
+    [self.channel send:@{@"command": @"focusOpen"}];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
-    if (notification.object == self.settings.window) [NSApp terminate:nil];
+    if (notification.object == self.settings.window || notification.object == self.focusWindow.window) [NSApp terminate:nil];
 }
 
 - (void)chooseFile {
@@ -693,11 +719,12 @@ static BOOL ScreenshotInProgress(void) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc != 2) return 1;
+        if (argc < 2 || argc > 3) return 1;
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         __attribute__((objc_precise_lifetime)) LoopPanelApp *delegate = [LoopPanelApp new];
         delegate.anchor = NSRectFromString(@(argv[1]));
+        delegate.focusOnly = argc == 3 && strcmp(argv[2], "--focus") == 0;
         app.delegate = delegate;
         [app run];
     }

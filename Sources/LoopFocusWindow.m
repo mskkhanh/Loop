@@ -1,0 +1,386 @@
+#import "LoopFocusWindow.h"
+#import "LoopLayout.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60;
+
+static NSString *FormatTime(double seconds) {
+    NSInteger minutes = (NSInteger)llround(seconds / 60);
+    if (minutes < 60) return [NSString stringWithFormat:@"%ld phút", (long)minutes];
+    return [NSString stringWithFormat:@"%ld giờ %02ld phút", (long)(minutes / 60), (long)(minutes % 60)];
+}
+
+static NSString *FormatShort(double seconds) {
+    NSInteger minutes = (NSInteger)llround(seconds / 60);
+    return minutes < 60 ? [NSString stringWithFormat:@"%ldp", (long)minutes]
+                        : [NSString stringWithFormat:@"%.1fg", minutes / 60.0];
+}
+
+// Bars for the last days. The last bar is today.
+@interface LoopBars : NSView
+@property (nonatomic, copy) NSArray<NSDictionary *> *days;
+@end
+
+@implementation LoopBars
+
+- (void)setDays:(NSArray<NSDictionary *> *)days {
+    _days = [days copy];
+    self.needsDisplay = YES;
+    self.accessibilityLabel = [NSString stringWithFormat:@"Thời gian tập trung %lu ngày qua", (unsigned long)days.count];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    if (!self.days.count) return;
+    const CGFloat labelHeight = 16, valueHeight = 14;
+    CGFloat height = NSHeight(self.bounds) - labelHeight - valueHeight;
+    CGFloat slot = NSWidth(self.bounds) / self.days.count;
+    CGFloat width = MIN(26, slot - 10);
+    double most = 1;
+    for (NSDictionary *day in self.days) most = MAX(most, [day[@"seconds"] doubleValue]);
+    NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
+    center.alignment = NSTextAlignmentCenter;
+    NSDictionary *small = @{NSFontAttributeName: [NSFont systemFontOfSize:10],
+                            NSForegroundColorAttributeName: NSColor.secondaryLabelColor,
+                            NSParagraphStyleAttributeName: center};
+    for (NSUInteger i = 0; i < self.days.count; i++) {
+        double seconds = [self.days[i][@"seconds"] doubleValue];
+        CGFloat x = i * slot + (slot - width) / 2;
+        CGFloat bar = seconds > 0 ? MAX(3, (CGFloat)(seconds / most) * height) : 0;
+        NSColor *color = NSColor.controlAccentColor;
+        [(i + 1 == self.days.count ? color : [color colorWithAlphaComponent:0.5]) setFill];
+        if (bar > 0) [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, labelHeight, width, bar) xRadius:3 yRadius:3] fill];
+        [self.days[i][@"label"] drawInRect:NSMakeRect(i * slot, 0, slot, labelHeight - 2) withAttributes:small];
+        if (seconds >= 30) {
+            [FormatShort(seconds) drawInRect:NSMakeRect(i * slot, labelHeight + bar + 1, slot, valueHeight) withAttributes:small];
+        }
+    }
+}
+
+@end
+
+@interface LoopFocusWindow ()
+@property (nonatomic, copy) void (^send)(NSDictionary *);
+@property (nonatomic, copy) NSDictionary *state;
+@property (nonatomic, strong) NSStackView *content;
+@property (nonatomic, strong) NSTextField *timeLabel;
+@property (nonatomic, strong) NSTextField *phaseLabel;
+@property (nonatomic, strong) NSButton *startButton;
+@property (nonatomic, strong) NSButton *stopButton;
+@property (nonatomic, strong) NSSegmentedControl *tabs;
+@property (nonatomic, strong) NSStackView *settingsPanel;
+@property (nonatomic, strong) NSStackView *statsPanel;
+@property (nonatomic, strong) NSStepper *workStepper;
+@property (nonatomic, strong) NSStepper *breakStepper;
+@property (nonatomic, strong) NSTextField *workValue;
+@property (nonatomic, strong) NSTextField *breakValue;
+@property (nonatomic, strong) NSStackView *appsHolder;
+@property (nonatomic, copy) NSArray *shownApps;
+@property (nonatomic, strong) LoopBars *bars;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSTextField *> *statValues;
+@property (nonatomic, strong) NSTextField *message;
+@property (nonatomic, strong) NSTimer *clock;
+@property (nonatomic) BOOL durationsShown;
+@end
+
+@implementation LoopFocusWindow
+
+- (instancetype)initWithSend:(void (^)(NSDictionary *))send {
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 420)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+        backing:NSBackingStoreBuffered defer:NO];
+    self = [super initWithWindow:window];
+    if (!self) return nil;
+
+    _send = [send copy];
+    _state = @{};
+    _shownApps = @[];
+    _statValues = [NSMutableDictionary dictionary];
+    window.title = @"Pomodoro";
+    window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    window.releasedWhenClosed = NO;
+
+    _timeLabel = [NSTextField labelWithString:@"25:00"];
+    _timeLabel.font = [NSFont monospacedDigitSystemFontOfSize:48 weight:NSFontWeightLight];
+    _phaseLabel = [NSTextField labelWithString:@""];
+    _phaseLabel.font = [NSFont systemFontOfSize:12];
+    _phaseLabel.textColor = NSColor.secondaryLabelColor;
+    _startButton = [NSButton buttonWithTitle:@"Bắt đầu" target:self action:@selector(toggleRun)];
+    _startButton.controlSize = NSControlSizeLarge;
+    _stopButton = [NSButton buttonWithTitle:@"Dừng" target:self action:@selector(stopRun)];
+    _stopButton.controlSize = NSControlSizeLarge;
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[_startButton, _stopButton]];
+    buttons.spacing = 8;
+    [buttons setHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel, _phaseLabel, buttons]];
+    top.orientation = NSUserInterfaceLayoutOrientationVertical;
+    top.alignment = NSLayoutAttributeCenterX;
+    top.spacing = 2;
+    [top setCustomSpacing:10 afterView:_phaseLabel];
+
+    _tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Cài đặt", @"Thống kê"]
+        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchTab)];
+    _tabs.selectedSegment = 0;
+
+    _message = [NSTextField wrappingLabelWithString:@""];
+    _message.textColor = NSColor.secondaryLabelColor;
+    _message.font = [NSFont systemFontOfSize:11];
+    _message.preferredMaxLayoutWidth = 328;
+    _message.hidden = YES;
+
+    _settingsPanel = [self buildSettings];
+    _statsPanel = [self buildStats];
+    _statsPanel.hidden = YES;
+
+    _content = [NSStackView stackViewWithViews:@[top, _tabs, _settingsPanel, _statsPanel, _message]];
+    _content.orientation = NSUserInterfaceLayoutOrientationVertical;
+    _content.alignment = NSLayoutAttributeLeading;
+    _content.spacing = 10;
+    _content.translatesAutoresizingMaskIntoConstraints = NO;
+    [window.contentView addSubview:_content];
+    [NSLayoutConstraint activateConstraints:@[
+        [_content.topAnchor constraintEqualToAnchor:window.contentView.topAnchor constant:14],
+        [_content.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:16],
+        [_content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-16],
+        [top.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_settingsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_statsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_message.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+    ]];
+    [_tabs.widthAnchor constraintEqualToAnchor:_content.widthAnchor].active = YES;
+
+    __weak LoopFocusWindow *weakSelf = self;
+    _clock = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf updateClock]; }];
+    [self updateClock];
+    [self fit];
+    [window center];
+    return self;
+}
+
+- (void)dealloc {
+    [_clock invalidate];
+}
+
+#pragma mark Layout
+
+- (NSStepper *)stepperWithMaximum:(double)maximum {
+    NSStepper *stepper = [NSStepper new];
+    stepper.minValue = 1;
+    stepper.maxValue = maximum;
+    stepper.increment = 1;
+    stepper.valueWraps = NO;
+    stepper.autorepeat = YES;
+    stepper.target = self;
+    stepper.action = @selector(minutesChanged);
+    return stepper;
+}
+
+- (NSStackView *)minutesRow:(NSString *)name stepper:(NSStepper *)stepper value:(NSTextField *)value {
+    value.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
+    value.textColor = NSColor.secondaryLabelColor;
+    stepper.accessibilityLabel = name;
+    NSStackView *control = [NSStackView stackViewWithViews:@[value, stepper]];
+    control.spacing = 8;
+    return LoopRow(name, control, nil);
+}
+
+- (NSStackView *)buildSettings {
+    _workStepper = [self stepperWithMaximum:MaxWorkMinutes];
+    _breakStepper = [self stepperWithMaximum:MaxBreakMinutes];
+    _workValue = [NSTextField labelWithString:@""];
+    _breakValue = [NSTextField labelWithString:@""];
+    NSBox *durations = LoopGroup(@[
+        [self minutesRow:@"Tập trung" stepper:_workStepper value:_workValue],
+        [self minutesRow:@"Nghỉ" stepper:_breakStepper value:_breakValue],
+    ]);
+    _appsHolder = [NSStackView new];
+    _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
+    NSTextField *hint = [NSTextField wrappingLabelWithString:
+        @"Trong giờ tập trung, Loop đóng các app này và đóng lại nếu bạn mở. Giờ nghỉ mở bình thường. "
+        @"Đổi thời lượng sẽ áp dụng từ lần đếm kế tiếp. Bấm ⌥⌘2 ở bất cứ đâu để bắt đầu hoặc tạm dừng."];
+    hint.textColor = NSColor.secondaryLabelColor;
+    hint.font = [NSFont systemFontOfSize:11];
+    hint.preferredMaxLayoutWidth = 328;
+
+    NSTextField *durationsHeading = LoopHeading(@"Thời lượng");
+    NSTextField *appsHeading = LoopHeading(@"App bị chặn khi tập trung");
+    NSStackView *panel = [NSStackView stackViewWithViews:@[durationsHeading, durations, appsHeading, _appsHolder, hint]];
+    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
+    panel.alignment = NSLayoutAttributeLeading;
+    panel.spacing = 6;
+    [panel setCustomSpacing:14 afterView:durations];
+    [NSLayoutConstraint activateConstraints:@[
+        [durations.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+        [_appsHolder.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+        [hint.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+    ]];
+    return panel;
+}
+
+- (NSStackView *)statRow:(NSString *)name identifier:(NSString *)identifier {
+    NSTextField *value = [NSTextField labelWithString:@"–"];
+    value.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
+    value.textColor = NSColor.secondaryLabelColor;
+    self.statValues[identifier] = value;
+    return LoopRow(name, value, nil);
+}
+
+- (NSStackView *)buildStats {
+    NSBox *totals = LoopGroup(@[
+        [self statRow:@"Hôm nay" identifier:@"today"],
+        [self statRow:@"7 ngày qua" identifier:@"week"],
+        [self statRow:@"30 ngày qua" identifier:@"month"],
+        [self statRow:@"Tổng cộng" identifier:@"total"],
+    ]);
+    _bars = [LoopBars new];
+    _bars.translatesAutoresizingMaskIntoConstraints = NO;
+    NSStackView *chartRow = [NSStackView stackViewWithViews:@[_bars]];
+    chartRow.edgeInsets = NSEdgeInsetsMake(8, 0, 8, 0);
+    [_bars.widthAnchor constraintEqualToAnchor:chartRow.widthAnchor].active = YES;
+    [_bars.heightAnchor constraintEqualToConstant:100].active = YES;
+    NSBox *chart = LoopGroup(@[chartRow]);
+
+    NSTextField *totalsHeading = LoopHeading(@"Thời gian tập trung");
+    NSTextField *chartHeading = LoopHeading(@"7 ngày gần nhất");
+    NSStackView *panel = [NSStackView stackViewWithViews:@[totalsHeading, totals, chartHeading, chart]];
+    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
+    panel.alignment = NSLayoutAttributeLeading;
+    panel.spacing = 6;
+    [panel setCustomSpacing:14 afterView:totals];
+    [NSLayoutConstraint activateConstraints:@[
+        [totals.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+        [chart.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+    ]];
+    return panel;
+}
+
+- (void)fit {
+    [self.window.contentView layoutSubtreeIfNeeded];
+    [self.window setContentSize:NSMakeSize(360, self.content.fittingSize.height + 14 + 14)];
+}
+
+- (void)rebuildApps:(NSArray<NSDictionary *> *)apps {
+    for (NSView *view in [self.appsHolder.arrangedSubviews copy]) {
+        [self.appsHolder removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSDictionary *app in apps) {
+        NSButton *remove = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill"
+            accessibilityDescription:nil] target:self action:@selector(removeApp:)];
+        remove.bordered = NO;
+        remove.identifier = app[@"id"];
+        remove.accessibilityLabel = [@"Bỏ chặn " stringByAppendingString:app[@"name"]];
+        [rows addObject:LoopRow(app[@"name"], remove, nil)];
+    }
+    if (!apps.count) [rows addObject:LoopRow(@"Chưa chọn app nào", [NSView new], nil)];
+    NSButton *add = [NSButton buttonWithTitle:@"Chọn…" target:self action:@selector(chooseApps)];
+    add.controlSize = NSControlSizeSmall;
+    add.accessibilityLabel = @"Thêm app cần chặn";
+    [rows addObject:LoopRow(@"Thêm app", add, nil)];
+    NSBox *group = LoopGroup(rows);
+    [self.appsHolder addArrangedSubview:group];
+    [group.widthAnchor constraintEqualToAnchor:self.appsHolder.widthAnchor].active = YES;
+}
+
+#pragma mark State
+
+- (void)refresh:(NSDictionary *)state {
+    self.state = state;
+    // The steppers belong to the user once the window is open, so they are set only the first time.
+    if (!self.durationsShown) {
+        self.durationsShown = YES;
+        self.workStepper.integerValue = [state[@"work"] integerValue];
+        self.breakStepper.integerValue = [state[@"break"] integerValue];
+        [self showMinutes];
+    }
+    NSArray *apps = state[@"apps"] ?: @[];
+    if (![apps isEqual:self.shownApps]) {
+        self.shownApps = apps;
+        [self rebuildApps:apps];
+    }
+    NSDictionary *stats = state[@"stats"];
+    NSInteger today = [stats[@"sessionsToday"] integerValue], total = [stats[@"sessions"] integerValue];
+    self.statValues[@"today"].stringValue = [NSString stringWithFormat:@"%@ · %ld phiên",
+        FormatTime([stats[@"today"] doubleValue]), (long)today];
+    self.statValues[@"week"].stringValue = FormatTime([stats[@"week"] doubleValue]);
+    self.statValues[@"month"].stringValue = FormatTime([stats[@"month"] doubleValue]);
+    self.statValues[@"total"].stringValue = [NSString stringWithFormat:@"%@ · %ld phiên",
+        FormatTime([stats[@"total"] doubleValue]), (long)total];
+    self.bars.days = stats[@"days"] ?: @[];
+    NSString *message = state[@"message"];
+    self.message.stringValue = message ?: @"";
+    self.message.hidden = !message.length;
+    [self updateClock];
+    [self fit];
+}
+
+- (void)showMinutes {
+    self.workValue.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.workStepper.integerValue];
+    self.breakValue.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.breakStepper.integerValue];
+}
+
+- (void)updateClock {
+    NSString *phase = self.state[@"phase"] ?: @"idle";
+    BOOL idle = [phase isEqual:@"idle"], paused = [self.state[@"paused"] boolValue];
+    if (idle) {
+        NSInteger minutes = self.durationsShown ? self.workStepper.integerValue : 25;
+        self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:00", (long)minutes];
+        self.phaseLabel.stringValue = @"Sẵn sàng";
+    } else {
+        double seconds = paused ? [self.state[@"remaining"] doubleValue]
+                                : [self.state[@"endsAt"] doubleValue] - NSDate.date.timeIntervalSince1970;
+        NSInteger left = MAX(0, (NSInteger)ceil(seconds));
+        self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
+        NSString *name = [phase isEqual:@"work"] ? @"Tập trung" : @"Nghỉ";
+        self.phaseLabel.stringValue = paused ? [name stringByAppendingString:@" · Tạm dừng"] : name;
+    }
+    self.startButton.title = idle ? @"Bắt đầu" : (paused ? @"Tiếp tục" : @"Tạm dừng");
+    self.stopButton.hidden = idle;
+}
+
+#pragma mark Actions
+
+- (void)toggleRun {
+    self.send(@{@"command": @"focusToggle"});
+}
+
+- (void)stopRun {
+    self.send(@{@"command": @"focusStop"});
+}
+
+- (void)switchTab {
+    BOOL settings = self.tabs.selectedSegment == 0;
+    self.settingsPanel.hidden = !settings;
+    self.statsPanel.hidden = settings;
+    [self fit];
+}
+
+- (void)minutesChanged {
+    [self showMinutes];
+    [self updateClock];
+    self.send(@{@"command": @"focusMinutes", @"work": @(self.workStepper.integerValue),
+                @"break": @(self.breakStepper.integerValue)});
+}
+
+- (void)removeApp:(NSButton *)sender {
+    self.send(@{@"command": @"focusRemoveApp", @"id": sender.identifier ?: @""});
+}
+
+- (void)chooseApps {
+    NSOpenPanel *picker = NSOpenPanel.openPanel;
+    picker.title = @"Chọn app cần chặn";
+    picker.prompt = @"Chặn";
+    picker.allowedContentTypes = @[UTTypeApplicationBundle];
+    picker.directoryURL = [NSURL fileURLWithPath:@"/Applications"];
+    picker.canChooseFiles = YES;
+    picker.canChooseDirectories = NO;
+    picker.allowsMultipleSelection = YES;
+    picker.showsTagField = NO;
+    __weak LoopFocusWindow *weakSelf = self;
+    [picker beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result != NSModalResponseOK) return;
+        weakSelf.send(@{@"command": @"focusAddApps", @"paths": [picker.URLs valueForKey:@"path"]});
+    }];
+}
+
+@end

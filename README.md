@@ -25,7 +25,7 @@ Trong menu **…**, mở **Tiến trình nền** để chặn hoặc cho phép r
 
 Mục **Tự động tắt** có bảy công tắc, mặc định bật. Loop kiểm tra mỗi 15 giây.
 
-- **Chặn Siri chạy nền**: tắt "Hỏi Siri" trong cài đặt, chặn `com.apple.Siri.agent` và `com.apple.campo` (macOS mới chạy Siri thành "Siri AI" qua service này) bằng `launchctl disable` rồi đóng tiến trình Siri nếu nó vẫn xuất hiện. Tắt công tắc để trả lại cài đặt Siri trước đó. Loop không đụng tới SIP, nên macOS vẫn có thể bật lại Siri sau khi cập nhật hệ thống. Khi đó Loop chặn lại ở lần mở Loop kế tiếp.
+- **Tắt Siri (không đụng Spotlight)**: mặc định **tắt**, anh bật khi cần. Bật thì Loop đặt "Hỏi Siri" về tắt trong cài đặt, chặn `com.apple.Siri.agent` bằng `launchctl disable` rồi đóng tiến trình Siri.app nếu nó vẫn xuất hiện. Tắt công tắc để trả lại cài đặt Siri trước đó. Loop **không bao giờ** đụng tới "Siri AI.app" (service `com.apple.campo`): trên macOS 27 chính tiến trình đó chạy cửa sổ Spotlight mà Cmd+Space mở ra, nên đóng hay disable nó làm Cmd+Space không còn hiện cửa sổ nữa (lỗi của bản 1.5.11 đến 1.5.18). Loop không đụng tới SIP, nên macOS vẫn có thể bật lại Siri sau khi cập nhật hệ thống.
 - **Tắt Cua Driver khi không ai gọi**: đóng ứng dụng Cua Driver khi không còn lệnh `cua-driver` nào của Claude Code hay ChatGPT kết nối trong 1 phút, hoặc khi có kết nối nhưng Cua Driver không dùng CPU trong 5 phút.
 - **Tắt máy ảo Lima khi không dùng 5 phút**: Loop tìm các máy ảo Lima đang chạy (cả Colima) qua tiến trình `limactl hostagent`. Máy ảo bị dừng bằng `limactl stop` (dùng `--force` nếu treo) khi trong 5 phút liền không có dấu hiệu dùng: CPU của máy ảo chỉ ở mức chạy không (dưới khoảng 4%), không có lệnh `docker`, `docker-compose`, `ssh` hay `limactl shell` đang chạy, và `docker ps` không có container nào chạy nền. Dù ai mở máy ảo cũng vậy. Ngoài ra, máy ảo mở khi đang có Claude Code chạy sẽ dừng sau khi Claude Code thoát hết hơn 30 giây; máy ảo đã chạy sẵn trước khi mở Loop không bị dừng theo cách này. Loop không bao giờ chặn máy ảo khởi động, Claude Code hay `colima start` bật lại bình thường.
 - **Khởi động lại Control Center khi phình to**: Control Center của macOS 27 rò rỉ bộ nhớ, tăng khoảng 100 MB mỗi ngày. Khi mức bộ nhớ thật (footprint, giống cột Memory của Activity Monitor) vượt 250 MB, Loop gửi SIGTERM cho nó; launchd mở lại ngay, menu bar chớp khoảng 1-2 giây và bộ nhớ về khoảng 30 MB. Cách nhau ít nhất 3 giờ giữa hai lần. Loop không phát hiện được lúc bạn đang mở bảng điều khiển nên có thể đóng nó đúng lúc đó.
@@ -34,6 +34,17 @@ Mục **Tự động tắt** có bảy công tắc, mặc định bật. Loop ki
 - **Chặn AdGuard chạy nền**: `launchctl disable` rồi `bootout` hai mục đăng nhập của AdGuard (`TC3Q7MAJXF.com.adguard.safari.AdGuard.Helper`, `com.adguard.mac.adguard.loginhelper`) để nó không tự chạy lại sau khi đăng nhập. Không gỡ cài đặt gì. Tắt công tắc thì Loop bật lại hai mục đó (`launchctl enable`).
 
 Siri và Screen Time mở trang Cài đặt macOS tương ứng.
+
+## Pomodoro
+
+Pomodoro có nút riêng trên thanh menu (biểu tượng đồng hồ, cạnh nốt nhạc). Bấm vào đó để mở cửa sổ hẹn giờ tập trung và chọn app cần chặn.
+
+- Bấm **⌥⌘2** ở bất cứ đâu để bắt đầu Pomodoro. Bấm lần nữa để tạm dừng, bấm tiếp để chạy tiếp. Tạm dừng giữ nguyên thời gian còn lại và mở lại các app đang bị chặn. Nút **Dừng** trong cửa sổ kết thúc hẳn phiên.
+- Bấm **Bắt đầu** trong cửa sổ để đếm giờ tập trung, hết giờ thì chuyển sang giờ nghỉ rồi tự quay lại tập trung, cho tới khi bấm **Dừng**. Có tiếng báo mỗi lần đổi. Khi đang đếm, nút trên thanh menu hiện thời gian còn lại (giờ nghỉ có chữ "Nghỉ", lúc tạm dừng có ⏸).
+- Thời lượng tập trung (1–180 phút, mặc định 25) và nghỉ (1–60 phút, mặc định 5) chỉnh bằng nút tăng giảm. Giữ nút để đổi nhanh. Thời lượng mới áp dụng từ lần đếm kế tiếp.
+- **App bị chặn khi tập trung**: Loop không chặn đồng loạt. Chỉ các app trong danh sách mới bị chặn. Bấm **Chọn…** để thêm app từ thư mục Applications, bấm ✕ để bỏ. Khi bắt đầu giờ tập trung, Loop đóng các app đó, và đóng lại ngay nếu bạn mở trong giờ này (Loop kiểm tra mỗi giây và khi có app mở). Loop yêu cầu app thoát bình thường, không buộc thoát, nên app còn hỏi lưu tài liệu sẽ chưa đóng hẳn và Loop hỏi lại sau mỗi 3 giây. Giờ nghỉ và lúc tạm dừng mở lại bình thường. Chặn tối đa 8 app. Không chặn được Loop và Finder.
+- **Thống kê**: Loop cộng thời gian tập trung theo ngày và hiện hôm nay, 7 ngày, 30 ngày, tổng cộng cùng biểu đồ cột 7 ngày gần nhất. Dừng hoặc tạm dừng giữa chừng vẫn tính phần thời gian đã tập trung (dưới 5 giây thì không tính). Số phiên chỉ đếm các giờ tập trung đã chạy hết. Dữ liệu chỉ nằm trên máy.
+- Nếu đóng Loop giữa lúc đang đếm, lần mở sau Loop tiếp tục nếu chưa hết giờ.
 
 ## Build
 
