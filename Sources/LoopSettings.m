@@ -35,6 +35,7 @@
         [self ruleRow:@"Tắt widget Chứng khoán" identifier:@"stocks"],
         [self ruleRow:@"Tắt widget Nhật ký" identifier:@"journal"],
         [self ruleRow:@"Tắt widget Screen Time" identifier:@"screenTime"],
+        [self ruleRow:@"Tắt widget Nhà (Home)" identifier:@"home"],
     ]];
     NSBox *system = [self groupWithRows:@[
         [self systemRow:@"Siri" action:@selector(openSiri)],
@@ -180,7 +181,8 @@
 - (void)refreshRules:(NSArray<NSDictionary *> *)rules {
     NSDictionary *running = @{@"siri": @"Siri vẫn đang chạy", @"cuaDriver": @"Cua Driver đang chạy",
                               @"lima": @"Máy ảo đang chạy", @"stocks": @"Widget Chứng khoán đang chạy",
-                              @"journal": @"Widget Nhật ký đang chạy", @"screenTime": @"Widget Screen Time đang chạy"};
+                              @"journal": @"Widget Nhật ký đang chạy", @"screenTime": @"Widget Screen Time đang chạy",
+                              @"home": @"Widget Nhà đang chạy"};
     for (NSDictionary *rule in rules) {
         NSString *identifier = rule[@"id"];
         NSSwitch *toggle = self.switches[identifier];

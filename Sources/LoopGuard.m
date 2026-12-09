@@ -28,7 +28,7 @@ static const uint64_t CuaBusyNanoseconds = 150 * NSEC_PER_MSEC;
 static const int LimaGraceTicks = 2;
 
 static NSArray<NSString *> *Rules(void) {
-    return @[SiriRule, CuaRule, LimaRule, @"stocks", @"journal", @"screenTime"];
+    return @[SiriRule, CuaRule, LimaRule, @"stocks", @"journal", @"screenTime", @"home"];
 }
 
 static NSString *DefaultsKey(NSString *rule) { return [@"Guard." stringByAppendingString:rule]; }
@@ -100,15 +100,18 @@ static BOOL IsClaudeCode(NSDictionary *process) {
 }
 
 // Widgets run as app extensions hosted by macOS, not as launchd services, so they are matched by path.
-// Rule id -> path inside the widget's app.
-static NSDictionary<NSString *, NSString *> *WidgetPaths(void) {
-    return @{@"stocks": @"/Stocks.app/Contents/PlugIns/StocksWidget.appex/",
-             @"journal": @"/Journal.app/Contents/PlugIns/JournalWidgets.appex/",
-             @"screenTime": @"/Screen Time.app/Contents/PlugIns/ScreenTimeWidget"};
+// Rule id -> paths inside the widget's app.
+static NSDictionary<NSString *, NSArray<NSString *> *> *WidgetPaths(void) {
+    return @{@"stocks": @[@"/Stocks.app/Contents/PlugIns/StocksWidget.appex/"],
+             @"journal": @[@"/Journal.app/Contents/PlugIns/JournalWidgets.appex/"],
+             @"screenTime": @[@"/Screen Time.app/Contents/PlugIns/ScreenTimeWidget"],
+             @"home": @[@"/Home.app/Contents/PlugIns/HomeWidget.appex/",
+                        @"/Home.app/Contents/PlugIns/HomeEnergyWidgets"]};
 }
 
 static BOOL IsWidget(NSDictionary *process, NSString *rule) {
-    return [process[@"path"] containsString:WidgetPaths()[rule]];
+    for (NSString *path in WidgetPaths()[rule]) if ([process[@"path"] containsString:path]) return YES;
+    return NO;
 }
 
 static BOOL IsCuaDriver(NSDictionary *process) {
