@@ -215,8 +215,12 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     _tabs = buttons;
     NSStackView *iconRow = [NSStackView stackViewWithViews:_tabs];
     iconRow.spacing = 6;
-    NSStackView *tabsRow = [NSStackView new];
-    [tabsRow setViews:@[iconRow] inGravity:NSStackViewGravityTrailing];
+    // An empty spacer takes the width on the left, which pushes the icons to the right edge.
+    NSView *spacer = [NSView new];
+    [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [iconRow setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *tabsRow = [NSStackView stackViewWithViews:@[spacer, iconRow]];
+    tabsRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
 
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
