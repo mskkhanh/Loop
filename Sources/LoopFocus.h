@@ -8,7 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 // onChange: the phase, settings, app list or statistics changed. onTick: once a second while a period runs.
 @property (nonatomic, copy, nullable) void (^onChange)(void);
 @property (nonatomic, copy, nullable) void (^onTick)(void);
-// The countdown as mm:ss, nil when no period runs. Nothing else: the phase and pause show in the colour.
+// The countdown as mm:ss, nil when no period runs. Nothing else.
 @property (nonatomic, readonly, nullable) NSString *statusTitle;
 @property (nonatomic, readonly) NSString *phase;   // idle, work or break
 @property (nonatomic, readonly) BOOL paused;

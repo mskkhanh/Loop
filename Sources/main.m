@@ -85,7 +85,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
 // While a Pomodoro period runs, the countdown floats at a fixed place below the notch, not in the menu bar.
 - (void)showFocusTime {
-    [self.focusOverlay showTitle:self.focus.statusTitle phase:self.focus.phase paused:self.focus.paused task:self.focus.task];
+    [self.focusOverlay showTitle:self.focus.statusTitle task:self.focus.task];
 }
 
 - (void)focusChanged {

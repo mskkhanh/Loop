@@ -57,15 +57,14 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
-- (void)showTitle:(NSString *)title phase:(NSString *)phase paused:(BOOL)paused task:(NSString *)task {
+- (void)showTitle:(NSString *)title task:(NSString *)task {
     if (!title) {
         [_panel orderOut:nil];
         return;
     }
     _label.stringValue = title;
     _panel.contentView.toolTip = task.length ? task : nil;
-    _label.textColor = paused ? [NSColor colorWithWhite:1 alpha:0.6]
-                              : ([phase isEqual:@"break"] ? NSColor.systemGreenColor : NSColor.whiteColor);
+    _label.textColor = NSColor.whiteColor;   // always white, in every phase and when paused
     [_label sizeToFit];
     NSSize size = NSMakeSize(ceil(NSWidth(_label.frame)) + 2 * PillPadding, PillHeight);
     _label.frame = NSMakeRect(PillPadding, round((PillHeight - NSHeight(_label.frame)) / 2),
