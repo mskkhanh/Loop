@@ -15,12 +15,10 @@ static NSString *const PythonServerRule = @"pythonServer";
 static NSString *const AdGuardRule = @"adguard";
 static NSString *const ControlCenterRestartKey = @"Guard.controlCenterRestarted";
 
-// Older macOS runs Siri.app from com.apple.Siri.agent, newer macOS runs "Siri AI" from com.apple.campo.
-static NSArray<NSString *> *SiriPaths(void) {
-    return @[@"/System/Library/CoreServices/Siri.app/Contents/MacOS/Siri",
-             @"/System/Applications/Siri AI.app/Contents/MacOS/Siri AI"];
-}
-static NSArray<NSString *> *SiriServices(void) { return @[@"com.apple.Siri.agent", @"com.apple.campo"]; }
+// Only Siri.app, run by com.apple.Siri.agent. Never "Siri AI.app" (com.apple.campo): on macOS 27 it also
+// hosts the Spotlight window that Command+Space opens, so quitting or disabling it breaks Spotlight.
+static NSArray<NSString *> *SiriPaths(void) { return @[@"/System/Library/CoreServices/Siri.app/Contents/MacOS/Siri"]; }
+static NSArray<NSString *> *SiriServices(void) { return @[@"com.apple.Siri.agent"]; }
 static NSString *const AssistantDomain = @"com.apple.assistant.support";
 static NSString *const AssistantKey = @"Assistant Enabled";
 static NSString *const SiriPreviousKey = @"Guard.siriPreviousAssistant";
@@ -54,9 +52,10 @@ static NSArray<NSString *> *Rules(void) {
 
 static NSString *DefaultsKey(NSString *rule) { return [@"Guard." stringByAppendingString:rule]; }
 
+// Every rule is on until the user turns it off, except Siri: it stays off until the user turns it on.
 static BOOL RuleEnabled(NSString *rule) {
     NSNumber *value = [NSUserDefaults.standardUserDefaults objectForKey:DefaultsKey(rule)];
-    return value ? value.boolValue : YES;
+    return value ? value.boolValue : ![rule isEqual:SiriRule];
 }
 
 static BOOL RunToolWithEnvironment(NSString *tool, NSArray<NSString *> *arguments, NSDictionary<NSString *, NSString *> *environment,

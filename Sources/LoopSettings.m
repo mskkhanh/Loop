@@ -33,7 +33,7 @@
         [self widgetRow:@"Nhà (Home)" identifier:@"home"],
     ]];
     NSBox *automation = [self groupWithRows:@[
-        [self ruleRow:@"Chặn Siri chạy nền" identifier:@"siri"],
+        [self ruleRow:@"Tắt Siri (không đụng Spotlight)" identifier:@"siri"],
         [self ruleRow:@"Tắt Cua Driver khi không ai gọi" identifier:@"cuaDriver"],
         [self ruleRow:@"Tắt máy ảo Lima khi không dùng 5 phút" identifier:@"lima"],
         [self ruleRow:@"Khởi động lại Control Center khi phình to" identifier:@"controlCenter"],
