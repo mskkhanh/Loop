@@ -4,6 +4,10 @@
 
 static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60;
 
+// The times can be typed. These are the values in each drop-down list.
+static NSArray<NSNumber *> *WorkPresets(void) { return @[@5, @10, @15, @20, @25, @30, @45, @60, @90, @120]; }
+static NSArray<NSNumber *> *BreakPresets(void) { return @[@5, @10, @15]; }
+
 static NSString *FormatTime(double seconds) {
     NSInteger minutes = (NSInteger)llround(seconds / 60);
     if (minutes < 60) return [NSString stringWithFormat:@"%ld phút", (long)minutes];
@@ -58,7 +62,7 @@ static NSString *FormatShort(double seconds) {
 
 @end
 
-@interface LoopFocusWindow ()
+@interface LoopFocusWindow () <NSComboBoxDelegate>
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, strong) NSStackView *content;
@@ -69,10 +73,10 @@ static NSString *FormatShort(double seconds) {
 @property (nonatomic, strong) NSSegmentedControl *tabs;
 @property (nonatomic, strong) NSStackView *settingsPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
-@property (nonatomic, strong) NSStepper *workStepper;
-@property (nonatomic, strong) NSStepper *breakStepper;
-@property (nonatomic, strong) NSTextField *workValue;
-@property (nonatomic, strong) NSTextField *breakValue;
+@property (nonatomic, strong) NSComboBox *workField;
+@property (nonatomic) NSInteger workMinutes;
+@property (nonatomic, strong) NSComboBox *breakField;
+@property (nonatomic) NSInteger breakMinutes;
 @property (nonatomic, strong) NSStackView *appsHolder;
 @property (nonatomic, copy) NSArray *shownApps;
 @property (nonatomic, strong) LoopBars *bars;
@@ -161,35 +165,26 @@ static NSString *FormatShort(double seconds) {
 
 #pragma mark Layout
 
-- (NSStepper *)stepperWithMaximum:(double)maximum {
-    NSStepper *stepper = [NSStepper new];
-    stepper.minValue = 1;
-    stepper.maxValue = maximum;
-    stepper.increment = 1;
-    stepper.valueWraps = NO;
-    stepper.autorepeat = YES;
-    stepper.target = self;
-    stepper.action = @selector(minutesChanged);
-    return stepper;
-}
-
-- (NSStackView *)minutesRow:(NSString *)name stepper:(NSStepper *)stepper value:(NSTextField *)value {
-    value.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
-    value.textColor = NSColor.secondaryLabelColor;
-    stepper.accessibilityLabel = name;
-    NSStackView *control = [NSStackView stackViewWithViews:@[value, stepper]];
-    control.spacing = 8;
-    return LoopRow(name, control, nil);
+- (NSComboBox *)minutesField:(NSString *)name presets:(NSArray<NSNumber *> *)presets {
+    NSComboBox *field = [NSComboBox new];
+    field.completes = NO;
+    field.alignment = NSTextAlignmentRight;
+    field.numberOfVisibleItems = (NSInteger)presets.count;
+    field.delegate = self;
+    field.target = self;
+    field.action = @selector(minutesCommitted:);
+    field.accessibilityLabel = name;
+    for (NSNumber *minutes in presets) [field addItemWithObjectValue:[NSString stringWithFormat:@"%@ phút", minutes]];
+    [field.widthAnchor constraintEqualToConstant:104].active = YES;
+    return field;
 }
 
 - (NSStackView *)buildSettings {
-    _workStepper = [self stepperWithMaximum:MaxWorkMinutes];
-    _breakStepper = [self stepperWithMaximum:MaxBreakMinutes];
-    _workValue = [NSTextField labelWithString:@""];
-    _breakValue = [NSTextField labelWithString:@""];
+    _workField = [self minutesField:@"Tập trung" presets:WorkPresets()];
+    _breakField = [self minutesField:@"Nghỉ" presets:BreakPresets()];
     NSBox *durations = LoopGroup(@[
-        [self minutesRow:@"Tập trung" stepper:_workStepper value:_workValue],
-        [self minutesRow:@"Nghỉ" stepper:_breakStepper value:_breakValue],
+        LoopRow(@"Tập trung", _workField, nil),
+        LoopRow(@"Nghỉ", _breakField, nil),
     ]);
     _appsHolder = [NSStackView new];
     _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -285,11 +280,11 @@ static NSString *FormatShort(double seconds) {
 
 - (void)refresh:(NSDictionary *)state {
     self.state = state;
-    // The steppers belong to the user once the window is open, so they are set only the first time.
+    // The time fields belong to the user once the window is open, so they are set only the first time.
     if (!self.durationsShown) {
         self.durationsShown = YES;
-        self.workStepper.integerValue = [state[@"work"] integerValue];
-        self.breakStepper.integerValue = [state[@"break"] integerValue];
+        self.workMinutes = [state[@"work"] integerValue];
+        self.breakMinutes = [state[@"break"] integerValue];
         [self showMinutes];
     }
     NSArray *apps = state[@"apps"] ?: @[];
@@ -315,15 +310,15 @@ static NSString *FormatShort(double seconds) {
 }
 
 - (void)showMinutes {
-    self.workValue.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.workStepper.integerValue];
-    self.breakValue.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.breakStepper.integerValue];
+    self.workField.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.workMinutes];
+    self.breakField.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.breakMinutes];
 }
 
 - (void)updateClock {
     NSString *phase = self.state[@"phase"] ?: @"idle";
     BOOL idle = [phase isEqual:@"idle"], paused = [self.state[@"paused"] boolValue];
     if (idle) {
-        NSInteger minutes = self.durationsShown ? self.workStepper.integerValue : 25;
+        NSInteger minutes = self.durationsShown ? self.workMinutes : 25;
         self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:00", (long)minutes];
         self.phaseLabel.stringValue = @"Sẵn sàng";
     } else {
@@ -355,11 +350,24 @@ static NSString *FormatShort(double seconds) {
     [self fit];
 }
 
-- (void)minutesChanged {
+// A typed or chosen time. Anything that is not a number goes back to the old value.
+- (void)minutesCommitted:(NSComboBox *)sender {
+    BOOL work = sender == self.workField;
+    NSInteger minutes = sender.stringValue.integerValue;
+    if (minutes >= 1) {
+        minutes = MIN(minutes, work ? MaxWorkMinutes : MaxBreakMinutes);
+        if (work) self.workMinutes = minutes;
+        else self.breakMinutes = minutes;
+    }
     [self showMinutes];
     [self updateClock];
-    self.send(@{@"command": @"focusMinutes", @"work": @(self.workStepper.integerValue),
-                @"break": @(self.breakStepper.integerValue)});
+    self.send(@{@"command": @"focusMinutes", @"work": @(self.workMinutes), @"break": @(self.breakMinutes)});
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)notification {
+    if (notification.object == self.workField || notification.object == self.breakField) {
+        [self minutesCommitted:notification.object];
+    }
 }
 
 - (void)removeApp:(NSButton *)sender {
