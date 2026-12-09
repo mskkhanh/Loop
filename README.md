@@ -17,7 +17,7 @@ Loop là ứng dụng nghe nhạc trên thanh menu macOS. Bấm vào nốt nhạ
 - Sau khi chọn, kéo bên trong để vẽ mũi tên ngay. Rê đến cạnh hoặc góc để thấy con trỏ co giãn đúng hướng, rồi kéo để cắt lại vùng chụp. Giữ **⌘ Command** và kéo bên trong để di chuyển cả khung. Con trỏ bàn tay nắm lại khi kéo. **⌘Z** hoàn tác lần chỉnh khung gần nhất.
 - Dùng **1** để vẽ mũi tên cam, **2** để gõ chữ cam và **3** để phủ mosaic bằng ô nhiễu. Ba nút trên thanh công cụ cũng chọn được các chế độ này.
 - Kéo chữ hoặc một trong hai đầu mũi tên để đổi vị trí. Bấm **⌘Z** để hoàn tác lần thêm hoặc di chuyển chú thích gần nhất.
-- Bấm **Space**, **Enter** hoặc **⌘C** để sao chép ảnh PNG. Bấm **⌘ Enter** hoặc **⌘S** để lưu PNG vào Downloads. Hai nút cuối thanh công cụ cũng thực hiện các thao tác đó. **Esc** đóng chế độ chụp.
+- Bấm **Space**, **Enter** hoặc **⌘C** để sao chép ảnh PNG. Bấm **⌘ Enter** hoặc **⌘S** để lưu PNG vào Downloads. Hai nút cuối thanh công cụ cũng thực hiện các thao tác đó. **Esc** đóng chế độ chụp ngay, kể cả khi cửa sổ khác (ví dụ Pomodoro) đang ở phía trước.
 
 ## Tiến trình nền
 
@@ -37,13 +37,17 @@ Siri và Screen Time mở trang Cài đặt macOS tương ứng.
 
 ## Pomodoro
 
-Pomodoro có nút riêng trên thanh menu (biểu tượng đồng hồ, cạnh nốt nhạc). Bấm vào đó để mở cửa sổ hẹn giờ tập trung và chọn app cần chặn.
+Trong menu **…**, mở **Pomodoro…** (hoặc bấm chuột phải vào đồng hồ nổi) để hẹn giờ tập trung và chọn app cần chặn.
 
-- Bấm **⌥⌘2** ở bất cứ đâu để bắt đầu Pomodoro. Bấm lần nữa để tạm dừng, bấm tiếp để chạy tiếp. Tạm dừng giữ nguyên thời gian còn lại và mở lại các app đang bị chặn. Nút **Dừng** trong cửa sổ kết thúc hẳn phiên.
-- Bấm **Bắt đầu** trong cửa sổ để đếm giờ tập trung, hết giờ thì chuyển sang giờ nghỉ rồi tự quay lại tập trung, cho tới khi bấm **Dừng**. Có tiếng báo mỗi lần đổi. Khi đang đếm, nút trên thanh menu hiện thời gian còn lại (giờ nghỉ có chữ "Nghỉ", lúc tạm dừng có ⏸).
-- Thời lượng tập trung (1–180 phút, mặc định 25) và nghỉ (1–60 phút, mặc định 5) chỉnh bằng nút tăng giảm. Giữ nút để đổi nhanh. Thời lượng mới áp dụng từ lần đếm kế tiếp.
-- **App bị chặn khi tập trung**: Loop không chặn đồng loạt. Chỉ các app trong danh sách mới bị chặn. Bấm **Chọn…** để thêm app từ thư mục Applications, bấm ✕ để bỏ. Khi bắt đầu giờ tập trung, Loop đóng các app đó, và đóng lại ngay nếu bạn mở trong giờ này (Loop kiểm tra mỗi giây và khi có app mở). Loop yêu cầu app thoát bình thường, không buộc thoát, nên app còn hỏi lưu tài liệu sẽ chưa đóng hẳn và Loop hỏi lại sau mỗi 3 giây. Giờ nghỉ và lúc tạm dừng mở lại bình thường. Chặn tối đa 8 app. Không chặn được Loop và Finder.
+- Cửa sổ Pomodoro không có đồng hồ lớn và không có nút: giờ đếm ngược nằm ở vùng nổi dưới notch. Bấm **⌥⌘2** ở bất cứ đâu để bắt đầu (hoặc gõ Focus task rồi bấm **Enter**: Pomodoro chạy và cửa sổ tự đóng). Bấm ⌥⌘2 lần nữa để tạm dừng, bấm tiếp để chạy tiếp (Enter chỉ bắt đầu hoặc tiếp tục, không tạm dừng; lúc đang đếm thì Enter chỉ đóng cửa sổ). Tạm dừng giữ nguyên thời gian còn lại và mở lại các app đang bị chặn. Bấm **⇧⌥⌘2** để dừng hẳn và xóa phiên đang chạy.
+- Hết giờ tập trung thì chuyển sang giờ nghỉ rồi tự quay lại tập trung, cho tới khi dừng. Có tiếng báo mỗi lần đổi. Khi đang đếm, đồng hồ hiện thành một vùng nổi nhỏ màu đen, nằm cố định ở giữa mép trên màn hình, ngay dưới notch của MacBook (máy không có notch thì nằm dưới thanh menu). Vùng nổi chỉ có thời gian đếm ngược mm:ss, không có biểu tượng hay chữ nào khác: chữ luôn màu trắng ở mọi trạng thái. Rê chuột lên vùng nổi thì hiện ngay một khung nhỏ màu đen bên dưới ghi Focus task đang làm (nếu đã nhập). Bấm chuột phải vào vùng nổi để mở ngay cửa sổ Pomodoro, bấm chuột phải lần nữa để đóng. Bấm chuột trái vào nó không làm gì (vùng nổi chỉ cao 20pt, che rất ít). Hết phiên hoặc dừng thì nó biến mất.
+- Thời lượng tập trung (1–180 phút, mặc định 25) và nghỉ (1–60 phút, mặc định 5) là hai ô gõ số được. Bấm nút mũi tên ở cuối ô để chọn nhanh: tập trung có 5, 10, 15, 20, 25, 30, 45, 60, 90, 120 phút, nghỉ có 5, 10, 15 phút. Gõ số khác rồi Enter cũng được; gõ chữ thì ô trở về giá trị cũ. Thời lượng mới áp dụng từ lần đếm kế tiếp.
+- Ô **Focus task** nằm ở đầu cửa sổ, dưới hàng icon để ghi việc đang tập trung. Mở cửa sổ là con trỏ nằm sẵn trong ô này, gõ được ngay; nội dung được nhớ lại (tối đa 80 ký tự). Cửa sổ không vẽ khung viền hay đường kẻ quanh các nhóm, để gọn.
+- Cửa sổ Pomodoro không có thanh tiêu đề. Bấm **Esc** hoặc **⌘W** để đóng, hoặc bấm chuột phải vào đồng hồ nổi lần nữa. Kéo vào nền cửa sổ để dời nó.
+- Ở góc trên bên phải, phía trên ô Focus task có ba biểu tượng nhỏ để đổi phần hiển thị cho cửa sổ gọn: đồng hồ (thời lượng), biểu đồ cột (thống kê) và hình cấm (app bị chặn). Rê chuột lên biểu tượng để xem tên.
+- **App bị chặn khi tập trung** (biểu tượng hình cấm): Loop không chặn đồng loạt. Chỉ các app trong danh sách mới bị chặn. Bấm **Chọn…** để thêm app từ thư mục Applications, bấm ✕ để bỏ. Khi bắt đầu giờ tập trung, Loop yêu cầu các app đó đang chạy thoát bình thường, nên app còn hỏi lưu tài liệu sẽ chưa đóng hẳn và Loop hỏi lại sau mỗi 3 giây (để không mất tài liệu chưa lưu). Còn app bạn MỞ trong giờ tập trung thì bị buộc tắt ngay bằng tín hiệu SIGKILL (không app nào bỏ qua được) ngay khi nó xuất hiện trong danh sách tiến trình, tức trước cả khi cửa sổ kịp hiện. Loop không có cách chặn hẳn từ trước khi khởi động, vì việc đó cần quyền Endpoint Security của Apple mà app tự ký không có. Giờ nghỉ và lúc tạm dừng mở lại bình thường; app mở lúc tạm dừng sẽ bị tắt khi bấm tiếp tục. Chặn tối đa 8 app. Không chặn được Loop và Finder.
 - **Thống kê**: Loop cộng thời gian tập trung theo ngày và hiện hôm nay, 7 ngày, 30 ngày, tổng cộng cùng biểu đồ cột 7 ngày gần nhất. Dừng hoặc tạm dừng giữa chừng vẫn tính phần thời gian đã tập trung (dưới 5 giây thì không tính). Số phiên chỉ đếm các giờ tập trung đã chạy hết. Dữ liệu chỉ nằm trên máy.
+- Bấm **Ctrl + Z** để chụp màn hình khi cửa sổ Pomodoro đang mở thì cửa sổ vẫn ở yên, nên chụp được cả nó.
 - Nếu đóng Loop giữa lúc đang đếm, lần mở sau Loop tiếp tục nếu chưa hết giờ.
 
 ## Build

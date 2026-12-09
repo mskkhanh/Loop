@@ -1,4 +1,5 @@
 #import "LoopFocus.h"
+#import <signal.h>
 #import <AppKit/AppKit.h>
 
 static NSString *const WorkMinutesKey = @"Focus.workMinutes";
@@ -9,6 +10,7 @@ static NSString *const StartKey = @"Focus.startedAt";
 static NSString *const EndKey = @"Focus.endsAt";
 static NSString *const PausedKey = @"Focus.paused";
 static NSString *const RemainingKey = @"Focus.remaining";
+static NSString *const TaskKey = @"Focus.task";
 static NSString *const HistoryKey = @"Focus.history";
 
 static NSString *const PhaseIdle = @"idle";
@@ -44,6 +46,7 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSDate *_endsAt;
     NSTimer *_timer;
     BOOL _observing;
+    NSMutableSet<NSNumber *> *_knownPids;   // processes that were already there when the focus period began
     NSMutableDictionary<NSNumber *, NSDate *> *_attempts;
     NSString *_message;
     NSInteger _ticks;
@@ -102,6 +105,13 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [apps isKindOfClass:NSArray.class] ? apps : @[];
 }
 
+- (void)dealloc {
+    if (_observing) [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications"];
+}
+
+- (NSString *)phase { return _phase; }
+- (BOOL)paused { return _paused; }
+
 - (BOOL)working { return !_paused && [_phase isEqual:PhaseWork]; }
 
 - (void)changed {
@@ -146,13 +156,21 @@ static NSString *WeekdayLabel(NSDate *date) {
         [_timer invalidate];
         _timer = nil;
     }
+    // The list of known processes lasts through a pause, so an app opened during a pause is still new when the clock continues.
+    BOOL watching = [_phase isEqual:PhaseWork];
     NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
-    if (self.working && !_observing) {
+    if (watching && !_observing) {
         [center addObserver:self selector:@selector(applicationLaunched:)
                        name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+        // The list of running apps changes before the launch notification comes, which is the earliest sign of a new app.
+        _knownPids = [NSMutableSet set];
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) [_knownPids addObject:@(app.processIdentifier)];
+        [NSWorkspace.sharedWorkspace addObserver:self forKeyPath:@"runningApplications" options:NSKeyValueObservingOptionNew context:NULL];
         _observing = YES;
-    } else if (!self.working && _observing) {
+    } else if (!watching && _observing) {
         [center removeObserver:self name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+        [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications"];
+        _knownPids = nil;
         _observing = NO;
         [_attempts removeAllObjects];
     }
@@ -168,6 +186,7 @@ static NSString *WeekdayLabel(NSDate *date) {
         [self changed];
         return;
     }
+    [self quitNewApps];
     [self enforce];
     if (self.onTick) self.onTick();
     // The statistics grow with the running focus period, so an open window gets them again now and then.
@@ -223,7 +242,29 @@ static NSString *WeekdayLabel(NSDate *date) {
 #pragma mark Blocking
 
 - (void)applicationLaunched:(NSNotification *)notification {
+    [self quitNewApps];
     [self enforce];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (![keyPath isEqual:@"runningApplications"]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self quitNewApps]; });
+}
+
+// An app that is opened during focus is killed at once with SIGKILL, as early as it shows up. (forceTerminate was
+// measured to send only SIGTERM here, which an app can ignore, so the signal is sent directly.) It has nothing unsaved yet.
+// The apps that were already running when the period began only get a normal quit request in enforce, so their
+// open documents are not lost.
+- (void)quitNewApps {
+    if (!self.working || !_knownPids) return;
+    NSSet *blocked = [NSSet setWithArray:[self.apps valueForKey:@"id"]];
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        NSNumber *pid = @(app.processIdentifier);
+        // The bundle id is not always known yet in the first moment, so the app is looked at again later.
+        if ([_knownPids containsObject:pid] || !app.bundleIdentifier) continue;
+        [_knownPids addObject:pid];
+        if (!app.terminated && [blocked containsObject:app.bundleIdentifier]) kill(app.processIdentifier, SIGKILL);
+    }
 }
 
 - (void)enforce {
@@ -322,15 +363,17 @@ static NSString *WeekdayLabel(NSDate *date) {
 - (nullable NSString *)statusTitle {
     if ([_phase isEqual:PhaseIdle]) return nil;
     NSInteger left = MAX(0, (NSInteger)ceil(_paused ? _remaining : _endsAt.timeIntervalSinceNow));
-    NSString *time = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
-    if (_paused) return [@"⏸ " stringByAppendingString:time];
-    return self.working ? time : [@"Nghỉ " stringByAppendingString:time];
+    return [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
+}
+
+- (NSString *)task {
+    return [_defaults stringForKey:TaskKey] ?: @"";
 }
 
 - (NSDictionary *)state {
     return @{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
              @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
-             @"stats": self.statistics, @"message": _message ?: @""};
+             @"task": self.task, @"stats": self.statistics, @"message": _message ?: @""};
 }
 
 - (void)handleCommand:(NSDictionary *)request {
@@ -345,6 +388,11 @@ static NSString *WeekdayLabel(NSDate *date) {
         NSNumber *work = request[@"work"], *rest = request[@"break"];
         if ([work isKindOfClass:NSNumber.class]) [_defaults setInteger:MAX(1, MIN(work.integerValue, MaxWork)) forKey:WorkMinutesKey];
         if ([rest isKindOfClass:NSNumber.class]) [_defaults setInteger:MAX(1, MIN(rest.integerValue, MaxBreak)) forKey:BreakMinutesKey];
+    } else if ([command isEqual:@"focusTask"]) {
+        // Typed one key at a time, so it is stored without sending the whole state back.
+        NSString *task = request[@"task"];
+        if ([task isKindOfClass:NSString.class]) [_defaults setObject:[task substringToIndex:MIN(task.length, 80)] forKey:TaskKey];
+        return;
     } else if ([command isEqual:@"focusAddApps"]) {
         NSArray *paths = request[@"paths"];
         if ([paths isKindOfClass:NSArray.class]) {

@@ -18,15 +18,15 @@ flags=(
 )
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox -framework Carbon \
-    Sources/main.m Sources/LoopBackground.m Sources/LoopGuard.m Sources/LoopFocus.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
+    Sources/main.m Sources/LoopBackground.m Sources/LoopGuard.m Sources/LoopFocus.m Sources/LoopFocusOverlay.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
     -o "$app/Contents/MacOS/Loop"
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
     Sources/LoopPanel.m Sources/LoopSettings.m Sources/LoopFocusWindow.m Sources/LoopLayout.m Sources/LoopChannel.m \
     -o "$menu/Contents/MacOS/Loop Menu"
 
-xcrun clang "${flags[@]}" -framework Cocoa -framework ScreenCaptureKit \
-    Sources/LoopCapture.m Sources/LoopCaptureSource.m -o "$capture/Contents/MacOS/Loop Capture"
+xcrun clang "${flags[@]}" -framework Cocoa -framework ScreenCaptureKit -framework Carbon \
+    Sources/LoopCapture.m Sources/LoopCaptureSource.m Sources/LoopEscape.m -o "$capture/Contents/MacOS/Loop Capture"
 
 /usr/bin/strip -x "$app/Contents/MacOS/Loop" "$menu/Contents/MacOS/Loop Menu" "$capture/Contents/MacOS/Loop Capture"
 # An ad-hoc signature normally changes with every build, and macOS then forgets the Screen Recording

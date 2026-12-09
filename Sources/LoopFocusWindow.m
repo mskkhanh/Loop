@@ -4,6 +4,10 @@
 
 static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60;
 
+// The times can be typed. These are the values in each drop-down list.
+static NSArray<NSNumber *> *WorkPresets(void) { return @[@5, @10, @15, @20, @25, @30, @45, @60, @90, @120]; }
+static NSArray<NSNumber *> *BreakPresets(void) { return @[@5, @10, @15]; }
+
 static NSString *FormatTime(double seconds) {
     NSInteger minutes = (NSInteger)llround(seconds / 60);
     if (minutes < 60) return [NSString stringWithFormat:@"%ld phút", (long)minutes];
@@ -14,6 +18,10 @@ static NSString *FormatShort(double seconds) {
     NSInteger minutes = (NSInteger)llround(seconds / 60);
     return minutes < 60 ? [NSString stringWithFormat:@"%ldp", (long)minutes]
                         : [NSString stringWithFormat:@"%.1fg", minutes / 60.0];
+}
+
+static NSImage *TabIcon(NSString *symbol, NSString *name) {
+    return [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:name];
 }
 
 // Bars for the last days. The last bar is today.
@@ -58,35 +66,90 @@ static NSString *FormatShort(double seconds) {
 
 @end
 
-@interface LoopFocusWindow ()
+// A borderless text field draws its text at the top. This cell centres the text and the caret vertically.
+@interface LoopTaskCell : NSTextFieldCell
+@end
+
+@implementation LoopTaskCell
+- (NSRect)centered:(NSRect)rect {
+    CGFloat height = ceil([[NSLayoutManager new] defaultLineHeightForFont:self.font ?: [NSFont systemFontOfSize:13]]);
+    CGFloat extra = NSHeight(rect) - height;
+    if (extra > 0) {
+        rect.origin.y += floor(extra / 2);
+        rect.size.height = height;
+    }
+    return rect;
+}
+
+- (NSRect)drawingRectForBounds:(NSRect)rect { return [self centered:[super drawingRectForBounds:rect]]; }
+
+- (void)selectWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate
+                  start:(NSInteger)start length:(NSInteger)length {
+    [super selectWithFrame:[self centered:rect] inView:view editor:editor delegate:delegate start:start length:length];
+}
+
+- (void)editWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate event:(NSEvent *)event {
+    [super editWithFrame:[self centered:rect] inView:view editor:editor delegate:delegate event:event];
+}
+@end
+
+@interface LoopTaskField : NSTextField
+@end
+
+@implementation LoopTaskField
++ (Class)cellClass { return LoopTaskCell.class; }
+@end
+
+// Esc and ⌘W close the window, which has no close button.
+@interface LoopFocusFrame : NSWindow
+@end
+
+@implementation LoopFocusFrame
+- (void)cancelOperation:(id)sender { [self close]; }
+
+// Esc with nothing text-like focused (the window itself or a tab icon) never reaches cancelOperation:, so it comes here.
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode == 53) [self cancelOperation:nil];
+    else [super keyDown:event];
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    if (modifiers == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers isEqual:@"w"]) {
+        [self close];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+@end
+
+@interface LoopFocusWindow () <NSComboBoxDelegate>
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, strong) NSStackView *content;
-@property (nonatomic, strong) NSTextField *timeLabel;
-@property (nonatomic, strong) NSTextField *phaseLabel;
-@property (nonatomic, strong) NSButton *startButton;
-@property (nonatomic, strong) NSButton *stopButton;
-@property (nonatomic, strong) NSSegmentedControl *tabs;
+@property (nonatomic, strong) NSTextField *taskField;
+@property (nonatomic, copy) NSArray<NSButton *> *tabs;
+@property (nonatomic) NSInteger selectedTab;
 @property (nonatomic, strong) NSStackView *settingsPanel;
+@property (nonatomic, strong) NSStackView *appsPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
-@property (nonatomic, strong) NSStepper *workStepper;
-@property (nonatomic, strong) NSStepper *breakStepper;
-@property (nonatomic, strong) NSTextField *workValue;
-@property (nonatomic, strong) NSTextField *breakValue;
+@property (nonatomic, strong) NSComboBox *workField;
+@property (nonatomic) NSInteger workMinutes;
+@property (nonatomic, strong) NSComboBox *breakField;
+@property (nonatomic) NSInteger breakMinutes;
 @property (nonatomic, strong) NSStackView *appsHolder;
 @property (nonatomic, copy) NSArray *shownApps;
 @property (nonatomic, strong) LoopBars *bars;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSTextField *> *statValues;
 @property (nonatomic, strong) NSTextField *message;
-@property (nonatomic, strong) NSTimer *clock;
 @property (nonatomic) BOOL durationsShown;
 @end
 
 @implementation LoopFocusWindow
 
 - (instancetype)initWithSend:(void (^)(NSDictionary *))send {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 420)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+    NSWindow *window = [[LoopFocusFrame alloc] initWithContentRect:NSMakeRect(0, 0, 360, 420)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
     if (!self) return nil;
@@ -94,31 +157,70 @@ static NSString *FormatShort(double seconds) {
     _send = [send copy];
     _state = @{};
     _statValues = [NSMutableDictionary dictionary];
+    // No title bar: the content fills the window and the window moves by its background.
     window.title = @"Pomodoro";
+    window.titlebarAppearsTransparent = YES;
+    window.titleVisibility = NSWindowTitleHidden;
+    const NSWindowButton windowButtons[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
+    for (int i = 0; i < 3; i++) [window standardWindowButton:windowButtons[i]].hidden = YES;
+    window.movableByWindowBackground = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
+    // Nearly black, darker than the default dark window grey.
+    window.backgroundColor = [NSColor colorWithWhite:0.04 alpha:1];
 
-    _timeLabel = [NSTextField labelWithString:@"25:00"];
-    _timeLabel.font = [NSFont monospacedDigitSystemFontOfSize:48 weight:NSFontWeightLight];
-    _phaseLabel = [NSTextField labelWithString:@""];
-    _phaseLabel.font = [NSFont systemFontOfSize:12];
-    _phaseLabel.textColor = NSColor.secondaryLabelColor;
-    _startButton = [NSButton buttonWithTitle:@"Bắt đầu" target:self action:@selector(toggleRun)];
-    _startButton.controlSize = NSControlSizeLarge;
-    _stopButton = [NSButton buttonWithTitle:@"Dừng" target:self action:@selector(stopRun)];
-    _stopButton.controlSize = NSControlSizeLarge;
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[_startButton, _stopButton]];
-    buttons.spacing = 8;
-    [buttons setHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel, _phaseLabel, buttons]];
-    top.orientation = NSUserInterfaceLayoutOrientationVertical;
-    top.alignment = NSLayoutAttributeCenterX;
-    top.spacing = 2;
-    [top setCustomSpacing:10 afterView:_phaseLabel];
+    // What this period is for. The caret starts here, so the task can be typed as soon as the window opens.
+    _taskField = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
+    _taskField.editable = YES;
+    _taskField.selectable = YES;
+    ((NSTextFieldCell *)_taskField.cell).usesSingleLineMode = YES;
+    ((NSTextFieldCell *)_taskField.cell).scrollable = YES;
+    _taskField.placeholderString = @"Focus task";
+    _taskField.bordered = NO;
+    _taskField.bezeled = NO;
+    _taskField.drawsBackground = NO;
+    _taskField.focusRingType = NSFocusRingTypeNone;
+    _taskField.alignment = NSTextAlignmentCenter;
+    _taskField.font = [NSFont systemFontOfSize:15];
+    _taskField.delegate = self;
+    _taskField.accessibilityLabel = @"Focus task";
+    _taskField.wantsLayer = YES;
+    _taskField.layer.cornerRadius = 7;
+    _taskField.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.07].CGColor;
+    [_taskField.heightAnchor constraintEqualToConstant:30].active = YES;
+    // Enter starts, or continues after a pause. It never pauses by accident while the timer runs.
+    _taskField.target = self;
+    _taskField.action = @selector(taskEntered);
+    // Only Enter runs the action, not leaving the field (Tab or a click elsewhere).
+    ((NSTextFieldCell *)_taskField.cell).sendsActionOnEndEditing = NO;
+    NSView *top = _taskField;
 
-    _tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Cài đặt", @"Thống kê"]
-        trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchTab)];
-    _tabs.selectedSegment = 0;
+    // Three small icons: the times, the statistics and the blocked apps.
+    NSArray<NSImage *> *icons = @[TabIcon(@"timer", @"Thời lượng"), TabIcon(@"chart.bar.fill", @"Thống kê"),
+                                  TabIcon(@"nosign", @"App bị chặn")];
+    // Plain icons with no frame or background: the chosen one is only brighter.
+    NSArray<NSString *> *tips = @[@"Thời lượng", @"Thống kê", @"App bị chặn"];
+    NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
+    for (NSInteger i = 0; i < 3; i++) {
+        NSButton *button = [NSButton buttonWithImage:icons[(NSUInteger)i] target:self action:@selector(tabClicked:)];
+        button.bordered = NO;
+        button.imagePosition = NSImageOnly;
+        button.tag = i;
+        button.toolTip = tips[(NSUInteger)i];
+        button.accessibilityLabel = tips[(NSUInteger)i];
+        [button.widthAnchor constraintEqualToConstant:34].active = YES;
+        [button.heightAnchor constraintEqualToConstant:26].active = YES;
+        [buttons addObject:button];
+    }
+    _tabs = buttons;
+    NSStackView *iconRow = [NSStackView stackViewWithViews:_tabs];
+    iconRow.spacing = 6;
+    // An empty spacer takes the width on the left, which pushes the icons to the right edge.
+    NSView *spacer = [NSView new];
+    [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [iconRow setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
+    NSStackView *tabsRow = [NSStackView stackViewWithViews:@[spacer, iconRow]];
+    tabsRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
 
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
@@ -127,10 +229,12 @@ static NSString *FormatShort(double seconds) {
     _message.hidden = YES;
 
     _settingsPanel = [self buildSettings];
+    _appsPanel = [self buildApps];
+    _appsPanel.hidden = YES;
     _statsPanel = [self buildStats];
     _statsPanel.hidden = YES;
 
-    _content = [NSStackView stackViewWithViews:@[top, _tabs, _settingsPanel, _statsPanel, _message]];
+    _content = [NSStackView stackViewWithViews:@[tabsRow, top, _settingsPanel, _appsPanel, _statsPanel, _message]];
     _content.orientation = NSUserInterfaceLayoutOrientationVertical;
     _content.alignment = NSLayoutAttributeLeading;
     _content.spacing = 10;
@@ -142,76 +246,60 @@ static NSString *FormatShort(double seconds) {
         [_content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-16],
         [top.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_settingsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_appsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_statsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [tabsRow.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_message.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
     ]];
-    [_tabs.widthAnchor constraintEqualToAnchor:_content.widthAnchor].active = YES;
 
-    __weak LoopFocusWindow *weakSelf = self;
-    _clock = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf updateClock]; }];
-    [self updateClock];
+    [self selectTab:0];
     [self fit];
     [window center];
+    window.initialFirstResponder = _taskField;
+    [window makeFirstResponder:_taskField];
     return self;
-}
-
-- (void)dealloc {
-    [_clock invalidate];
 }
 
 #pragma mark Layout
 
-- (NSStepper *)stepperWithMaximum:(double)maximum {
-    NSStepper *stepper = [NSStepper new];
-    stepper.minValue = 1;
-    stepper.maxValue = maximum;
-    stepper.increment = 1;
-    stepper.valueWraps = NO;
-    stepper.autorepeat = YES;
-    stepper.target = self;
-    stepper.action = @selector(minutesChanged);
-    return stepper;
-}
-
-- (NSStackView *)minutesRow:(NSString *)name stepper:(NSStepper *)stepper value:(NSTextField *)value {
-    value.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
-    value.textColor = NSColor.secondaryLabelColor;
-    stepper.accessibilityLabel = name;
-    NSStackView *control = [NSStackView stackViewWithViews:@[value, stepper]];
-    control.spacing = 8;
-    return LoopRow(name, control, nil);
+- (NSComboBox *)minutesField:(NSString *)name presets:(NSArray<NSNumber *> *)presets {
+    NSComboBox *field = [NSComboBox new];
+    field.completes = NO;
+    field.alignment = NSTextAlignmentRight;
+    field.numberOfVisibleItems = (NSInteger)presets.count;
+    field.delegate = self;
+    field.target = self;
+    field.action = @selector(minutesCommitted:);
+    field.accessibilityLabel = name;
+    for (NSNumber *minutes in presets) [field addItemWithObjectValue:[NSString stringWithFormat:@"%@ phút", minutes]];
+    [field.widthAnchor constraintEqualToConstant:104].active = YES;
+    return field;
 }
 
 - (NSStackView *)buildSettings {
-    _workStepper = [self stepperWithMaximum:MaxWorkMinutes];
-    _breakStepper = [self stepperWithMaximum:MaxBreakMinutes];
-    _workValue = [NSTextField labelWithString:@""];
-    _breakValue = [NSTextField labelWithString:@""];
-    NSBox *durations = LoopGroup(@[
-        [self minutesRow:@"Tập trung" stepper:_workStepper value:_workValue],
-        [self minutesRow:@"Nghỉ" stepper:_breakStepper value:_breakValue],
+    _workField = [self minutesField:@"Tập trung" presets:WorkPresets()];
+    _breakField = [self minutesField:@"Nghỉ" presets:BreakPresets()];
+    NSStackView *durations = LoopPlainGroup(@[
+        LoopRow(@"Tập trung", _workField, nil),
+        LoopRow(@"Nghỉ", _breakField, nil),
     ]);
-    _appsHolder = [NSStackView new];
-    _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
-    NSTextField *hint = [NSTextField wrappingLabelWithString:
-        @"Trong giờ tập trung, Loop đóng các app này và đóng lại nếu bạn mở. Giờ nghỉ mở bình thường. "
-        @"Đổi thời lượng sẽ áp dụng từ lần đếm kế tiếp. Bấm ⌥⌘2 ở bất cứ đâu để bắt đầu hoặc tạm dừng."];
-    hint.textColor = NSColor.secondaryLabelColor;
-    hint.font = [NSFont systemFontOfSize:11];
-    hint.preferredMaxLayoutWidth = 328;
-
-    NSTextField *durationsHeading = LoopHeading(@"Thời lượng");
-    NSTextField *appsHeading = LoopHeading(@"App bị chặn khi tập trung");
-    NSStackView *panel = [NSStackView stackViewWithViews:@[durationsHeading, durations, appsHeading, _appsHolder, hint]];
+    NSStackView *panel = [NSStackView stackViewWithViews:@[durations]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeLeading;
     panel.spacing = 6;
-    [panel setCustomSpacing:14 afterView:durations];
-    [NSLayoutConstraint activateConstraints:@[
-        [durations.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-        [_appsHolder.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-        [hint.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-    ]];
+    [durations.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
+    return panel;
+}
+
+// The list of blocked apps. It shows only when its icon is chosen, to keep the window small.
+- (NSStackView *)buildApps {
+    _appsHolder = [NSStackView new];
+    _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
+    NSStackView *panel = [NSStackView stackViewWithViews:@[LoopHeading(@"App bị chặn khi tập trung"), _appsHolder]];
+    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
+    panel.alignment = NSLayoutAttributeLeading;
+    panel.spacing = 6;
+    [_appsHolder.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
     return panel;
 }
 
@@ -224,7 +312,7 @@ static NSString *FormatShort(double seconds) {
 }
 
 - (NSStackView *)buildStats {
-    NSBox *totals = LoopGroup(@[
+    NSStackView *totals = LoopPlainGroup(@[
         [self statRow:@"Hôm nay" identifier:@"today"],
         [self statRow:@"7 ngày qua" identifier:@"week"],
         [self statRow:@"30 ngày qua" identifier:@"month"],
@@ -236,7 +324,7 @@ static NSString *FormatShort(double seconds) {
     chartRow.edgeInsets = NSEdgeInsetsMake(8, 0, 8, 0);
     [_bars.widthAnchor constraintEqualToAnchor:chartRow.widthAnchor].active = YES;
     [_bars.heightAnchor constraintEqualToConstant:100].active = YES;
-    NSBox *chart = LoopGroup(@[chartRow]);
+    NSStackView *chart = chartRow;
 
     NSTextField *totalsHeading = LoopHeading(@"Thời gian tập trung");
     NSTextField *chartHeading = LoopHeading(@"7 ngày gần nhất");
@@ -276,7 +364,7 @@ static NSString *FormatShort(double seconds) {
     add.controlSize = NSControlSizeSmall;
     add.accessibilityLabel = @"Thêm app cần chặn";
     [rows addObject:LoopRow(@"Thêm app", add, nil)];
-    NSBox *group = LoopGroup(rows);
+    NSStackView *group = LoopPlainGroup(rows);
     [self.appsHolder addArrangedSubview:group];
     [group.widthAnchor constraintEqualToAnchor:self.appsHolder.widthAnchor].active = YES;
 }
@@ -285,12 +373,13 @@ static NSString *FormatShort(double seconds) {
 
 - (void)refresh:(NSDictionary *)state {
     self.state = state;
-    // The steppers belong to the user once the window is open, so they are set only the first time.
+    // The time fields belong to the user once the window is open, so they are set only the first time.
     if (!self.durationsShown) {
         self.durationsShown = YES;
-        self.workStepper.integerValue = [state[@"work"] integerValue];
-        self.breakStepper.integerValue = [state[@"break"] integerValue];
+        self.workMinutes = [state[@"work"] integerValue];
+        self.breakMinutes = [state[@"break"] integerValue];
         [self showMinutes];
+        self.taskField.stringValue = state[@"task"] ?: @"";
     }
     NSArray *apps = state[@"apps"] ?: @[];
     // shownApps starts as nil, so an empty list is still drawn once. It holds the "Chọn…" button.
@@ -310,56 +399,72 @@ static NSString *FormatShort(double seconds) {
     NSString *message = state[@"message"];
     self.message.stringValue = message ?: @"";
     self.message.hidden = !message.length;
-    [self updateClock];
     [self fit];
 }
 
 - (void)showMinutes {
-    self.workValue.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.workStepper.integerValue];
-    self.breakValue.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.breakStepper.integerValue];
-}
-
-- (void)updateClock {
-    NSString *phase = self.state[@"phase"] ?: @"idle";
-    BOOL idle = [phase isEqual:@"idle"], paused = [self.state[@"paused"] boolValue];
-    if (idle) {
-        NSInteger minutes = self.durationsShown ? self.workStepper.integerValue : 25;
-        self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:00", (long)minutes];
-        self.phaseLabel.stringValue = @"Sẵn sàng";
-    } else {
-        double seconds = paused ? [self.state[@"remaining"] doubleValue]
-                                : [self.state[@"endsAt"] doubleValue] - NSDate.date.timeIntervalSince1970;
-        NSInteger left = MAX(0, (NSInteger)ceil(seconds));
-        self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
-        NSString *name = [phase isEqual:@"work"] ? @"Tập trung" : @"Nghỉ";
-        self.phaseLabel.stringValue = paused ? [name stringByAppendingString:@" · Tạm dừng"] : name;
-    }
-    self.startButton.title = idle ? @"Bắt đầu" : (paused ? @"Tiếp tục" : @"Tạm dừng");
-    self.stopButton.hidden = idle;
+    self.workField.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.workMinutes];
+    self.breakField.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.breakMinutes];
 }
 
 #pragma mark Actions
 
-- (void)toggleRun {
-    self.send(@{@"command": @"focusToggle"});
+// Enter starts (or continues) the Pomodoro and closes the window. While a period already runs it only closes.
+- (void)taskEntered {
+    NSString *phase = self.state[@"phase"] ?: @"idle";
+    if ([phase isEqual:@"idle"] || [self.state[@"paused"] boolValue]) self.send(@{@"command": @"focusToggle"});
+    // A moment later, so the commands above are on their way before this helper quits with its window.
+    __weak LoopFocusWindow *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf.window close];
+    });
 }
 
-- (void)stopRun {
-    self.send(@{@"command": @"focusStop"});
+- (void)tabClicked:(NSButton *)sender {
+    [self selectTab:sender.tag];
 }
 
-- (void)switchTab {
-    BOOL settings = self.tabs.selectedSegment == 0;
-    self.settingsPanel.hidden = !settings;
-    self.statsPanel.hidden = settings;
+- (void)selectTab:(NSInteger)tab {
+    self.selectedTab = tab;
+    for (NSButton *button in self.tabs) {
+        button.contentTintColor = button.tag == tab ? NSColor.labelColor : NSColor.tertiaryLabelColor;
+    }
+    self.settingsPanel.hidden = tab != 0;
+    self.statsPanel.hidden = tab != 1;
+    self.appsPanel.hidden = tab != 2;
     [self fit];
 }
 
-- (void)minutesChanged {
+// A typed or chosen time. Anything that is not a number goes back to the old value.
+- (void)minutesCommitted:(NSComboBox *)sender {
+    BOOL work = sender == self.workField;
+    NSInteger minutes = sender.stringValue.integerValue;
+    if (minutes >= 1) {
+        minutes = MIN(minutes, work ? MaxWorkMinutes : MaxBreakMinutes);
+        if (work) self.workMinutes = minutes;
+        else self.breakMinutes = minutes;
+    }
     [self showMinutes];
-    [self updateClock];
-    self.send(@{@"command": @"focusMinutes", @"work": @(self.workStepper.integerValue),
-                @"break": @(self.breakStepper.integerValue)});
+    self.send(@{@"command": @"focusMinutes", @"work": @(self.workMinutes), @"break": @(self.breakMinutes)});
+}
+
+- (void)controlTextDidChange:(NSNotification *)notification {
+    if (notification.object == self.taskField) self.send(@{@"command": @"focusTask", @"task": self.taskField.stringValue});
+}
+
+// Esc in the task field closes the window like anywhere else, not only ends the typing.
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
+    if (control == self.taskField && command == @selector(cancelOperation:)) {
+        [self.window close];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)controlTextDidEndEditing:(NSNotification *)notification {
+    if (notification.object == self.workField || notification.object == self.breakField) {
+        [self minutesCommitted:notification.object];
+    }
 }
 
 - (void)removeApp:(NSButton *)sender {

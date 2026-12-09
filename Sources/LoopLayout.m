@@ -43,6 +43,15 @@ NSBox *LoopGroup(NSArray<NSStackView *> *rows) {
     return box;
 }
 
+NSStackView *LoopPlainGroup(NSArray<NSStackView *> *rows) {
+    NSStackView *stack = [NSStackView stackViewWithViews:rows];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeLeading;
+    stack.spacing = 0;
+    for (NSStackView *row in rows) [row.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    return stack;
+}
+
 NSStackView *LoopRow(NSString *name, NSView *control, NSTextField *status) {
     NSTextField *label = [NSTextField labelWithString:name];
     label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];

@@ -8,8 +8,12 @@ NS_ASSUME_NONNULL_BEGIN
 // onChange: the phase, settings, app list or statistics changed. onTick: once a second while a period runs.
 @property (nonatomic, copy, nullable) void (^onChange)(void);
 @property (nonatomic, copy, nullable) void (^onTick)(void);
-// The countdown for the menu bar, nil when no period runs.
+// The countdown as mm:ss, nil when no period runs. Nothing else.
 @property (nonatomic, readonly, nullable) NSString *statusTitle;
+@property (nonatomic, readonly) NSString *phase;   // idle, work or break
+@property (nonatomic, readonly) BOOL paused;
+// The Focus task typed in the Pomodoro window, empty when there is none.
+@property (nonatomic, readonly) NSString *task;
 - (void)resume;
 - (NSDictionary *)state;
 // Start, pause or continue. This is what the ⌥⌘2 shortcut does.
