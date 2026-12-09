@@ -67,9 +67,6 @@ static NSString *FormatShort(double seconds) {
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, strong) NSStackView *content;
 @property (nonatomic, strong) NSTextField *timeLabel;
-@property (nonatomic, strong) NSTextField *phaseLabel;
-@property (nonatomic, strong) NSButton *startButton;
-@property (nonatomic, strong) NSButton *stopButton;
 @property (nonatomic, strong) NSSegmentedControl *tabs;
 @property (nonatomic, strong) NSStackView *settingsPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
@@ -104,21 +101,13 @@ static NSString *FormatShort(double seconds) {
 
     _timeLabel = [NSTextField labelWithString:@"25:00"];
     _timeLabel.font = [NSFont monospacedDigitSystemFontOfSize:48 weight:NSFontWeightLight];
-    _phaseLabel = [NSTextField labelWithString:@""];
-    _phaseLabel.font = [NSFont systemFontOfSize:12];
-    _phaseLabel.textColor = NSColor.secondaryLabelColor;
-    _startButton = [NSButton buttonWithTitle:@"Bắt đầu" target:self action:@selector(toggleRun)];
-    _startButton.controlSize = NSControlSizeLarge;
-    _stopButton = [NSButton buttonWithTitle:@"Dừng" target:self action:@selector(stopRun)];
-    _stopButton.controlSize = NSControlSizeLarge;
-    NSStackView *buttons = [NSStackView stackViewWithViews:@[_startButton, _stopButton]];
-    buttons.spacing = 8;
-    [buttons setHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel, _phaseLabel, buttons]];
+    // The clock is the only control: a click starts, pauses or continues. The colour tells the phase.
+    _timeLabel.toolTip = @"Bấm để bắt đầu, tạm dừng hoặc tiếp tục";
+    _timeLabel.accessibilityRole = NSAccessibilityButtonRole;
+    [_timeLabel addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(toggleRun)]];
+    NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel]];
     top.orientation = NSUserInterfaceLayoutOrientationVertical;
     top.alignment = NSLayoutAttributeCenterX;
-    top.spacing = 2;
-    [top setCustomSpacing:10 afterView:_phaseLabel];
 
     _tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Cài đặt", @"Thống kê"]
         trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(switchTab)];
@@ -188,16 +177,9 @@ static NSString *FormatShort(double seconds) {
     ]);
     _appsHolder = [NSStackView new];
     _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
-    NSTextField *hint = [NSTextField wrappingLabelWithString:
-        @"Trong giờ tập trung, Loop đóng các app này và đóng lại nếu bạn mở. Giờ nghỉ mở bình thường. "
-        @"Đổi thời lượng sẽ áp dụng từ lần đếm kế tiếp. Bấm ⌥⌘2 ở bất cứ đâu để bắt đầu hoặc tạm dừng."];
-    hint.textColor = NSColor.secondaryLabelColor;
-    hint.font = [NSFont systemFontOfSize:11];
-    hint.preferredMaxLayoutWidth = 328;
-
     NSTextField *durationsHeading = LoopHeading(@"Thời lượng");
     NSTextField *appsHeading = LoopHeading(@"App bị chặn khi tập trung");
-    NSStackView *panel = [NSStackView stackViewWithViews:@[durationsHeading, durations, appsHeading, _appsHolder, hint]];
+    NSStackView *panel = [NSStackView stackViewWithViews:@[durationsHeading, durations, appsHeading, _appsHolder]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeLeading;
     panel.spacing = 6;
@@ -205,7 +187,6 @@ static NSString *FormatShort(double seconds) {
     [NSLayoutConstraint activateConstraints:@[
         [durations.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
         [_appsHolder.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-        [hint.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
     ]];
     return panel;
 }
@@ -320,27 +301,22 @@ static NSString *FormatShort(double seconds) {
     if (idle) {
         NSInteger minutes = self.durationsShown ? self.workMinutes : 25;
         self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:00", (long)minutes];
-        self.phaseLabel.stringValue = @"Sẵn sàng";
     } else {
         double seconds = paused ? [self.state[@"remaining"] doubleValue]
                                 : [self.state[@"endsAt"] doubleValue] - NSDate.date.timeIntervalSince1970;
         NSInteger left = MAX(0, (NSInteger)ceil(seconds));
         self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
-        NSString *name = [phase isEqual:@"work"] ? @"Tập trung" : @"Nghỉ";
-        self.phaseLabel.stringValue = paused ? [name stringByAppendingString:@" · Tạm dừng"] : name;
     }
-    self.startButton.title = idle ? @"Bắt đầu" : (paused ? @"Tiếp tục" : @"Tạm dừng");
-    self.stopButton.hidden = idle;
+    // White while focusing, green on a break, dim when paused or not started.
+    self.timeLabel.textColor = idle || paused ? NSColor.secondaryLabelColor
+        : ([phase isEqual:@"break"] ? NSColor.systemGreenColor : NSColor.labelColor);
+    self.timeLabel.accessibilityLabel = idle ? @"Bắt đầu Pomodoro" : (paused ? @"Tiếp tục Pomodoro" : @"Tạm dừng Pomodoro");
 }
 
 #pragma mark Actions
 
 - (void)toggleRun {
     self.send(@{@"command": @"focusToggle"});
-}
-
-- (void)stopRun {
-    self.send(@{@"command": @"focusStop"});
 }
 
 - (void)switchTab {

@@ -11,6 +11,7 @@ static const OSType LoopHotKeySignature = 'Loop';
 static const UInt32 LoopPlaybackHotKeyID = 1;
 static const UInt32 LoopCaptureHotKeyID = 2;
 static const UInt32 LoopFocusHotKeyID = 3;
+static const UInt32 LoopFocusStopHotKeyID = 4;
 
 @interface LoopAgent : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
@@ -38,6 +39,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     if (hotKey.id == LoopPlaybackHotKeyID) [agent.playback togglePlayback];
     else if (hotKey.id == LoopCaptureHotKeyID) [agent beginCapture];
     else if (hotKey.id == LoopFocusHotKeyID) [agent.focus toggle];
+    else if (hotKey.id == LoopFocusStopHotKeyID) [agent.focus handleCommand:@{@"command": @"focusStop"}];
     else return eventNotHandledErr;
     return noErr;
 }
@@ -47,6 +49,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     EventHotKeyRef _playbackHotKey;
     EventHotKeyRef _captureHotKey;
     EventHotKeyRef _focusHotKey;
+    EventHotKeyRef _focusStopHotKey;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -108,6 +111,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     status = RegisterEventHotKey(kVK_ANSI_2, optionKey | cmdKey, focusKey, target,
                                  kEventHotKeyExclusive, &_focusHotKey);
     if (status != noErr) NSLog(@"Loop could not register ⌥⌘2 (%d)", (int)status);
+    EventHotKeyID stopKey = {LoopHotKeySignature, LoopFocusStopHotKeyID};
+    status = RegisterEventHotKey(kVK_ANSI_2, shiftKey | optionKey | cmdKey, stopKey, target,
+                                 kEventHotKeyExclusive, &_focusStopHotKey);
+    if (status != noErr) NSLog(@"Loop could not register ⇧⌥⌘2 (%d)", (int)status);
     if (![self registerCaptureShortcut]) {
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self
             selector:@selector(applicationExited:) name:NSWorkspaceDidTerminateApplicationNotification object:nil];
@@ -349,6 +356,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     if (_playbackHotKey) UnregisterEventHotKey(_playbackHotKey);
     if (_captureHotKey) UnregisterEventHotKey(_captureHotKey);
     if (_focusHotKey) UnregisterEventHotKey(_focusHotKey);
+    if (_focusStopHotKey) UnregisterEventHotKey(_focusStopHotKey);
     if (_hotKeyHandler) RemoveEventHandler(_hotKeyHandler);
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     if (self.capture.isRunning) [self.capture terminate];
