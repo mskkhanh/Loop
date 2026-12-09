@@ -325,9 +325,7 @@ static NSString *WeekdayLabel(NSDate *date) {
 - (nullable NSString *)statusTitle {
     if ([_phase isEqual:PhaseIdle]) return nil;
     NSInteger left = MAX(0, (NSInteger)ceil(_paused ? _remaining : _endsAt.timeIntervalSinceNow));
-    NSString *time = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
-    if (_paused) return [@"⏸ " stringByAppendingString:time];
-    return self.working ? time : [@"Nghỉ " stringByAppendingString:time];
+    return [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
 }
 
 - (NSDictionary *)state {
