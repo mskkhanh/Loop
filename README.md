@@ -23,6 +23,12 @@ Loop là ứng dụng nghe nhạc trên thanh menu macOS. Bấm vào nốt nhạ
 
 Trong menu **…**, mở **Tiến trình nền** để chặn hoặc cho phép riêng widget Lời nhắc, Ghi chú và Nhật ký. Các mục này mặc định được chặn khi mở Loop. Loop áp dụng lựa chọn cho tài khoản hiện tại và kiểm tra lại trạng thái PlugInKit. macOS có thể giữ một tiến trình widget đã nạp sẵn. Cửa sổ hiển thị điều đó nếu phát hiện được.
 
+Mục **Tự động tắt** có ba công tắc, mặc định bật. Loop kiểm tra mỗi 15 giây.
+
+- **Chặn Siri chạy nền**: tắt "Hỏi Siri" trong cài đặt, chặn `com.apple.Siri.agent` bằng `launchctl disable` rồi đóng tiến trình Siri nếu nó vẫn xuất hiện. Tắt công tắc để trả lại cài đặt Siri trước đó. Loop không đụng tới SIP, nên macOS vẫn có thể bật lại Siri sau khi cập nhật hệ thống. Khi đó Loop chặn lại ở lần mở Loop kế tiếp.
+- **Tắt Cua Driver khi không ai gọi**: đóng ứng dụng Cua Driver khi không còn lệnh `cua-driver` nào của Claude Code hay ChatGPT kết nối trong 1 phút, hoặc khi có kết nối nhưng Cua Driver không dùng CPU trong 5 phút.
+- **Tắt máy ảo khi thoát Claude Code**: sau khi Loop thấy Claude Code (lệnh `claude`) đã thoát hơn 30 giây, Loop chạy `limactl stop` cho các máy ảo Lima đang chạy, và dùng `--force` nếu máy không dừng. Loop chỉ làm vậy với phiên Claude Code mà Loop đã thấy chạy, nên máy ảo bạn bật tay khi chưa mở Claude Code được giữ nguyên.
+
 Siri và Screen Time mở trang Cài đặt macOS tương ứng.
 
 ## Build

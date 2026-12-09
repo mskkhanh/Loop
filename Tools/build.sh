@@ -18,7 +18,7 @@ flags=(
 )
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox -framework Carbon \
-    Sources/main.m Sources/LoopBackground.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
+    Sources/main.m Sources/LoopBackground.m Sources/LoopGuard.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
     -o "$app/Contents/MacOS/Loop"
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \

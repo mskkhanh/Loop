@@ -28,6 +28,11 @@
         [self widgetRow:@"Ghi chú" identifier:@"notes"],
         [self widgetRow:@"Nhật ký" identifier:@"journal"],
     ]];
+    NSBox *automation = [self groupWithRows:@[
+        [self ruleRow:@"Chặn Siri chạy nền" identifier:@"siri"],
+        [self ruleRow:@"Tắt Cua Driver khi không ai gọi" identifier:@"cuaDriver"],
+        [self ruleRow:@"Tắt máy ảo khi thoát Claude Code" identifier:@"lima"],
+    ]];
     NSBox *system = [self groupWithRows:@[
         [self systemRow:@"Siri" action:@selector(openSiri)],
         [self systemRow:@"Screen Time" action:@selector(openScreenTime)],
@@ -39,14 +44,16 @@
     _message.hidden = YES;
 
     NSTextField *widgetHeading = [self heading:@"Chặn widget"];
+    NSTextField *automationHeading = [self heading:@"Tự động tắt"];
     NSTextField *systemHeading = [self heading:@"Cài đặt macOS"];
     NSStackView *content = [NSStackView stackViewWithViews:@[
-        widgetHeading, widgets, systemHeading, system, _message,
+        widgetHeading, widgets, automationHeading, automation, systemHeading, system, _message,
     ]];
     content.orientation = NSUserInterfaceLayoutOrientationVertical;
     content.alignment = NSLayoutAttributeLeading;
     content.spacing = 6;
     [content setCustomSpacing:14 afterView:widgets];
+    [content setCustomSpacing:14 afterView:automation];
     content.translatesAutoresizingMaskIntoConstraints = NO;
     [window.contentView addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
@@ -54,9 +61,13 @@
         [content.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:16],
         [content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-16],
         [widgets.widthAnchor constraintEqualToAnchor:content.widthAnchor],
+        [automation.widthAnchor constraintEqualToAnchor:content.widthAnchor],
         [system.widthAnchor constraintEqualToAnchor:content.widthAnchor],
         [_message.widthAnchor constraintEqualToAnchor:content.widthAnchor],
     ]];
+    // Leave room under the rows for the message.
+    [window.contentView layoutSubtreeIfNeeded];
+    [window setContentSize:NSMakeSize(360, content.fittingSize.height + 14 + 48)];
     [window center];
     return self;
 }
@@ -136,6 +147,14 @@
     return [self rowWithName:name control:toggle status:status];
 }
 
+- (NSStackView *)ruleRow:(NSString *)name identifier:(NSString *)identifier {
+    NSStackView *row = [self widgetRow:name identifier:identifier];
+    NSSwitch *toggle = self.switches[identifier];
+    toggle.accessibilityLabel = name;
+    toggle.action = @selector(toggleRule:);
+    return row;
+}
+
 - (NSStackView *)systemRow:(NSString *)name action:(SEL)action {
     NSButton *button = [NSButton buttonWithTitle:@"Mở" target:self action:action];
     button.controlSize = NSControlSizeSmall;
@@ -149,7 +168,33 @@
                 @"blocked": @(sender.state == NSControlStateValueOn)});
 }
 
-- (void)refresh:(NSArray<NSDictionary *> *)widgets message:(NSString *)message {
+- (void)toggleRule:(NSSwitch *)sender {
+    sender.enabled = NO;
+    self.send(@{@"command": @"setGuardRule", @"id": sender.identifier,
+                @"enabled": @(sender.state == NSControlStateValueOn)});
+}
+
+- (void)refreshRules:(NSArray<NSDictionary *> *)rules {
+    NSDictionary *running = @{@"siri": @"Siri vẫn đang chạy", @"cuaDriver": @"Cua Driver đang chạy",
+                              @"lima": @"Máy ảo đang chạy"};
+    for (NSDictionary *rule in rules) {
+        NSString *identifier = rule[@"id"];
+        NSSwitch *toggle = self.switches[identifier];
+        NSTextField *status = self.statuses[identifier];
+        if (!toggle) continue;
+        BOOL enabled = [rule[@"enabled"] boolValue];
+        toggle.enabled = YES;
+        toggle.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+        BOOL isRunning = [rule[@"running"] boolValue];
+        status.hidden = !isRunning;
+        status.stringValue = running[identifier] ?: @"";
+        toggle.accessibilityHelp = status.hidden ? nil : status.stringValue;
+    }
+}
+
+- (void)refresh:(NSArray<NSDictionary *> *)widgets rules:(NSArray<NSDictionary *> *)rules
+        message:(NSString *)message {
+    [self refreshRules:rules];
     for (NSDictionary *widget in widgets) {
         NSSwitch *toggle = self.switches[widget[@"id"]];
         NSTextField *status = self.statuses[widget[@"id"]];

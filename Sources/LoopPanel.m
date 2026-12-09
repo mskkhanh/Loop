@@ -538,8 +538,9 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
             return;
         }
         NSArray *widgets = state[@"widgets"];
-        if (widgets) {
-            [app.settings refresh:widgets message:state[@"widgetMessage"]];
+        NSArray *rules = state[@"rules"];
+        if (widgets || rules) {
+            [app.settings refresh:widgets rules:rules message:state[@"widgetMessage"]];
             return;
         }
         app.controller.state = state;
