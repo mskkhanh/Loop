@@ -110,6 +110,7 @@ static NSString *FormatShort(double seconds) {
     _stopButton.controlSize = NSControlSizeLarge;
     NSStackView *buttons = [NSStackView stackViewWithViews:@[_startButton, _stopButton]];
     buttons.spacing = 8;
+    [buttons setHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel, _phaseLabel, buttons]];
     top.orientation = NSUserInterfaceLayoutOrientationVertical;
     top.alignment = NSLayoutAttributeCenterX;
