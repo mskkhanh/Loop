@@ -166,6 +166,8 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     window.movableByWindowBackground = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
+    // Nearly black, darker than the default dark window grey.
+    window.backgroundColor = [NSColor colorWithWhite:0.04 alpha:1];
 
     // What this period is for. The caret starts here, so the task can be typed as soon as the window opens.
     _taskField = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
