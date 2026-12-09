@@ -121,8 +121,8 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     window.title = @"Pomodoro";
     window.titlebarAppearsTransparent = YES;
     window.titleVisibility = NSWindowTitleHidden;
-    const NSWindowButton buttons[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
-    for (int i = 0; i < 3; i++) [window standardWindowButton:buttons[i]].hidden = YES;
+    const NSWindowButton windowButtons[] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
+    for (int i = 0; i < 3; i++) [window standardWindowButton:windowButtons[i]].hidden = YES;
     window.movableByWindowBackground = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
