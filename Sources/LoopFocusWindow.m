@@ -87,7 +87,6 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, strong) NSStackView *content;
-@property (nonatomic, strong) NSTextField *timeLabel;
 @property (nonatomic, strong) NSTextField *taskField;
 @property (nonatomic, copy) NSArray<NSButton *> *tabs;
 @property (nonatomic) NSInteger selectedTab;
@@ -103,7 +102,6 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @property (nonatomic, strong) LoopBars *bars;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSTextField *> *statValues;
 @property (nonatomic, strong) NSTextField *message;
-@property (nonatomic, strong) NSTimer *clock;
 @property (nonatomic) BOOL durationsShown;
 @end
 
@@ -130,12 +128,6 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
 
-    _timeLabel = [NSTextField labelWithString:@"25:00"];
-    _timeLabel.font = [NSFont monospacedDigitSystemFontOfSize:48 weight:NSFontWeightLight];
-    // The clock is the only control: a click starts, pauses or continues. The colour tells the phase.
-    _timeLabel.toolTip = @"Bấm để bắt đầu, tạm dừng hoặc tiếp tục";
-    _timeLabel.accessibilityRole = NSAccessibilityButtonRole;
-    [_timeLabel addGestureRecognizer:[[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(toggleRun)]];
     // What this period is for. The caret starts here, so the task can be typed as soon as the window opens.
     _taskField = [NSTextField textFieldWithString:@""];
     _taskField.placeholderString = @"Focus task";
@@ -151,11 +143,10 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     _taskField.layer.cornerRadius = 7;
     _taskField.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.07].CGColor;
     [_taskField.heightAnchor constraintEqualToConstant:30].active = YES;
-    NSStackView *top = [NSStackView stackViewWithViews:@[_timeLabel, _taskField]];
-    top.orientation = NSUserInterfaceLayoutOrientationVertical;
-    top.alignment = NSLayoutAttributeCenterX;
-    top.spacing = 8;
-    [_taskField.widthAnchor constraintEqualToAnchor:top.widthAnchor].active = YES;
+    // Enter starts, or continues after a pause. It never pauses by accident while the timer runs.
+    _taskField.target = self;
+    _taskField.action = @selector(taskEntered);
+    NSView *top = _taskField;
 
     // Three small icons: the times, the statistics and the blocked apps.
     NSArray<NSImage *> *icons = @[TabIcon(@"timer", @"Thời lượng"), TabIcon(@"chart.bar.fill", @"Thống kê"),
@@ -210,19 +201,12 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
         [_message.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
     ]];
 
-    __weak LoopFocusWindow *weakSelf = self;
-    _clock = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf updateClock]; }];
     [self selectTab:0];
-    [self updateClock];
     [self fit];
     [window center];
     window.initialFirstResponder = _taskField;
     [window makeFirstResponder:_taskField];
     return self;
-}
-
-- (void)dealloc {
-    [_clock invalidate];
 }
 
 #pragma mark Layout
@@ -364,7 +348,6 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     NSString *message = state[@"message"];
     self.message.stringValue = message ?: @"";
     self.message.hidden = !message.length;
-    [self updateClock];
     [self fit];
 }
 
@@ -373,28 +356,11 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     self.breakField.stringValue = [NSString stringWithFormat:@"%ld phút", (long)self.breakMinutes];
 }
 
-- (void)updateClock {
-    NSString *phase = self.state[@"phase"] ?: @"idle";
-    BOOL idle = [phase isEqual:@"idle"], paused = [self.state[@"paused"] boolValue];
-    if (idle) {
-        NSInteger minutes = self.durationsShown ? self.workMinutes : 25;
-        self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:00", (long)minutes];
-    } else {
-        double seconds = paused ? [self.state[@"remaining"] doubleValue]
-                                : [self.state[@"endsAt"] doubleValue] - NSDate.date.timeIntervalSince1970;
-        NSInteger left = MAX(0, (NSInteger)ceil(seconds));
-        self.timeLabel.stringValue = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
-    }
-    // White while focusing, green on a break, dim when paused or not started.
-    self.timeLabel.textColor = idle || paused ? NSColor.secondaryLabelColor
-        : ([phase isEqual:@"break"] ? NSColor.systemGreenColor : NSColor.labelColor);
-    self.timeLabel.accessibilityLabel = idle ? @"Bắt đầu Pomodoro" : (paused ? @"Tiếp tục Pomodoro" : @"Tạm dừng Pomodoro");
-}
-
 #pragma mark Actions
 
-- (void)toggleRun {
-    self.send(@{@"command": @"focusToggle"});
+- (void)taskEntered {
+    NSString *phase = self.state[@"phase"] ?: @"idle";
+    if ([phase isEqual:@"idle"] || [self.state[@"paused"] boolValue]) self.send(@{@"command": @"focusToggle"});
 }
 
 - (void)tabClicked:(NSButton *)sender {
@@ -422,7 +388,6 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
         else self.breakMinutes = minutes;
     }
     [self showMinutes];
-    [self updateClock];
     self.send(@{@"command": @"focusMinutes", @"work": @(self.workMinutes), @"break": @(self.breakMinutes)});
 }
 
