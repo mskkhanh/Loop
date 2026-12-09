@@ -1,6 +1,6 @@
 #import "LoopFocusOverlay.h"
 
-static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 3;
+static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
 
 @implementation LoopFocusOverlay {
     NSPanel *_panel;
