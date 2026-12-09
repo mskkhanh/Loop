@@ -8,6 +8,8 @@
 static NSString *const SiriRule = @"siri";
 static NSString *const CuaRule = @"cuaDriver";
 static NSString *const LimaRule = @"lima";
+static NSString *const ControlCenterRule = @"controlCenter";
+static NSString *const ControlCenterRestartKey = @"Guard.controlCenterRestarted";
 
 // Older macOS runs Siri.app from com.apple.Siri.agent, newer macOS runs "Siri AI" from com.apple.campo.
 static NSArray<NSString *> *SiriPaths(void) {
@@ -26,8 +28,12 @@ static const int CuaIdleTicks = 20;
 static const uint64_t CuaBusyNanoseconds = 150 * NSEC_PER_MSEC;
 // Claude Code must stay gone for 30 seconds before the VMs stop, so a quick restart keeps them.
 static const int LimaGraceTicks = 2;
+// Control Center leaks memory in macOS 27 (about 100 MB a day), so it is restarted once it passes 250 MB,
+// and never more than once in 3 hours.
+static const uint64_t ControlCenterLimitBytes = 250ull * 1024 * 1024;
+static const NSTimeInterval ControlCenterGapSeconds = 3 * 60 * 60;
 
-static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule]; }
+static NSArray<NSString *> *Rules(void) { return @[SiriRule, CuaRule, LimaRule, ControlCenterRule]; }
 
 static NSString *DefaultsKey(NSString *rule) { return [@"Guard." stringByAppendingString:rule]; }
 
@@ -120,6 +126,17 @@ static uint64_t CPUNanoseconds(pid_t pid) {
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     return (usage.ri_user_time + usage.ri_system_time) * timebase.numer / timebase.denom;
+}
+
+static BOOL IsControlCenter(NSDictionary *process) {
+    return [process[@"path"] isEqual:@"/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"];
+}
+
+// What Activity Monitor shows as memory: the process's physical footprint.
+static uint64_t FootprintBytes(pid_t pid) {
+    struct rusage_info_v4 usage = {0};
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&usage) != 0) return 0;
+    return usage.ri_phys_footprint;
 }
 
 // Disabling keeps launchd from starting Siri again, bootout stops the copy that is running.
@@ -232,8 +249,20 @@ static void StopLimaInstances(NSString *limactl) {
 - (void)tick {
     NSArray *processes = Snapshot();
     if (RuleEnabled(SiriRule)) [self stopSiri:processes];
+    if (RuleEnabled(ControlCenterRule)) [self restartControlCenter:processes];
     [self checkCuaDriver:processes];
     [self checkClaudeCode:processes];
+}
+
+// launchd starts Control Center again right away, with its memory back to about 30 MB.
+- (void)restartControlCenter:(NSArray<NSDictionary *> *)processes {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (NSDate.date.timeIntervalSince1970 - [defaults doubleForKey:ControlCenterRestartKey] < ControlCenterGapSeconds) return;
+    for (NSDictionary *process in processes) {
+        if (!IsControlCenter(process) || FootprintBytes([process[@"pid"] intValue]) < ControlCenterLimitBytes) continue;
+        Terminate([process[@"pid"] intValue]);
+        [defaults setDouble:NSDate.date.timeIntervalSince1970 forKey:ControlCenterRestartKey];
+    }
 }
 
 - (void)stopSiri:(NSArray<NSDictionary *> *)processes {
@@ -306,7 +335,11 @@ static void StopLimaInstances(NSString *limactl) {
         if (IsCuaDriver(process) && ParentOf([process[@"pid"] intValue]) == 1) cua = YES;
     }
     BOOL lima = HasName(processes, @"limactl");
-    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima)};
+    BOOL bloated = NO;
+    for (NSDictionary *process in processes) {
+        if (IsControlCenter(process) && FootprintBytes([process[@"pid"] intValue]) >= ControlCenterLimitBytes) bloated = YES;
+    }
+    NSDictionary *running = @{SiriRule: @(siri), CuaRule: @(cua), LimaRule: @(lima), ControlCenterRule: @(bloated)};
     NSMutableArray *states = [NSMutableArray array];
     for (NSString *rule in Rules()) {
         [states addObject:@{@"id": rule, @"enabled": @(RuleEnabled(rule)), @"running": running[rule]}];
