@@ -35,9 +35,11 @@
     NSBox *automation = [self groupWithRows:@[
         [self ruleRow:@"Chặn Siri chạy nền" identifier:@"siri"],
         [self ruleRow:@"Tắt Cua Driver khi không ai gọi" identifier:@"cuaDriver"],
-        [self ruleRow:@"Tắt máy ảo khi thoát Claude Code" identifier:@"lima"],
+        [self ruleRow:@"Tắt máy ảo Lima khi không dùng 5 phút" identifier:@"lima"],
         [self ruleRow:@"Khởi động lại Control Center khi phình to" identifier:@"controlCenter"],
         [self ruleRow:@"Tắt tiến trình test bị bỏ quên" identifier:@"staleTests"],
+        [self ruleRow:@"Tắt Python http.server khi không dùng 5 phút" identifier:@"pythonServer"],
+        [self ruleRow:@"Chặn AdGuard chạy nền" identifier:@"adguard"],
     ]];
     NSBox *system = [self groupWithRows:@[
         [self systemRow:@"Siri" action:@selector(openSiri)],
@@ -184,7 +186,8 @@
     NSDictionary *running = @{@"siri": @"Siri vẫn đang chạy", @"cuaDriver": @"Cua Driver đang chạy",
                               @"lima": @"Máy ảo đang chạy",
                               @"controlCenter": @"Control Center đang trên 250 MB",
-                              @"staleTests": @"Có tiến trình test bị bỏ quên"};
+                              @"staleTests": @"Có tiến trình test bị bỏ quên",
+                              @"pythonServer": @"http.server đang chạy", @"adguard": @"AdGuard vẫn đang chạy"};
     for (NSDictionary *rule in rules) {
         NSString *identifier = rule[@"id"];
         NSSwitch *toggle = self.switches[identifier];
