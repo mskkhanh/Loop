@@ -73,6 +73,12 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @implementation LoopFocusFrame
 - (void)cancelOperation:(id)sender { [self close]; }
 
+// Esc with nothing text-like focused (the window itself or a tab icon) never reaches cancelOperation:, so it comes here.
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode == 53) [self cancelOperation:nil];
+    else [super keyDown:event];
+}
+
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
     if (modifiers == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers isEqual:@"w"]) {
