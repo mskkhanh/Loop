@@ -102,6 +102,9 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [apps isKindOfClass:NSArray.class] ? apps : @[];
 }
 
+- (NSString *)phase { return _phase; }
+- (BOOL)paused { return _paused; }
+
 - (BOOL)working { return !_paused && [_phase isEqual:PhaseWork]; }
 
 - (void)changed {

@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onTick)(void);
 // The countdown for the menu bar, nil when no period runs.
 @property (nonatomic, readonly, nullable) NSString *statusTitle;
+@property (nonatomic, readonly) NSString *phase;   // idle, work or break
+@property (nonatomic, readonly) BOOL paused;
 - (void)resume;
 - (NSDictionary *)state;
 // Start, pause or continue. This is what the ⌥⌘2 shortcut does.

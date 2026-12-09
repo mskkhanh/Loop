@@ -1,0 +1,76 @@
+#import "LoopFocusOverlay.h"
+
+static const CGFloat PillHeight = 30, PillPadding = 14, GapBelowBar = 4;
+
+@implementation LoopFocusOverlay {
+    NSPanel *_panel;
+    NSTextField *_label;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, PillHeight)
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    _panel.opaque = NO;
+    _panel.backgroundColor = NSColor.clearColor;
+    _panel.hasShadow = NO;
+    _panel.level = NSStatusWindowLevel;
+    _panel.ignoresMouseEvents = YES;
+    _panel.hidesOnDeactivate = NO;
+    _panel.releasedWhenClosed = NO;
+    _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
+                                NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+
+    NSView *pill = [NSView new];
+    pill.wantsLayer = YES;
+    pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
+    pill.layer.cornerRadius = PillHeight / 2;
+    _panel.contentView = pill;
+
+    _label = [NSTextField labelWithString:@""];
+    _label.font = [NSFont monospacedDigitSystemFontOfSize:15 weight:NSFontWeightMedium];
+    _label.alignment = NSTextAlignmentCenter;
+    _label.frame = NSMakeRect(0, 0, 100, 20);
+    [pill addSubview:_label];
+    _panel.accessibilityLabel = @"Đồng hồ Pomodoro";
+
+    // The notch and the menu bar move with the display settings.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(place)
+        name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)showTitle:(NSString *)title phase:(NSString *)phase paused:(BOOL)paused {
+    if (!title) {
+        [_panel orderOut:nil];
+        return;
+    }
+    _label.stringValue = title;
+    _label.textColor = paused ? [NSColor colorWithWhite:1 alpha:0.6]
+                              : ([phase isEqual:@"break"] ? NSColor.systemGreenColor : NSColor.whiteColor);
+    [_label sizeToFit];
+    NSSize size = NSMakeSize(ceil(NSWidth(_label.frame)) + 2 * PillPadding, PillHeight);
+    _label.frame = NSMakeRect(PillPadding, round((PillHeight - NSHeight(_label.frame)) / 2),
+                              NSWidth(_label.frame), NSHeight(_label.frame));
+    [_panel setContentSize:size];
+    [self place];
+    [_panel orderFrontRegardless];
+}
+
+// The screen with the menu bar is the first one. Centred below the notch (safeAreaInsets) or the menu bar.
+- (void)place {
+    NSScreen *screen = NSScreen.screens.firstObject;
+    if (!screen) return;
+    NSRect frame = screen.frame;
+    CGFloat top = MIN(NSMaxY(screen.visibleFrame), NSMaxY(frame) - screen.safeAreaInsets.top);
+    NSSize size = _panel.frame.size;
+    [_panel setFrameOrigin:NSMakePoint(round(NSMidX(frame) - size.width / 2), top - GapBelowBar - size.height)];
+}
+
+@end

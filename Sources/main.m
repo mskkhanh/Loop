@@ -3,6 +3,7 @@
 #import "LoopChannel.h"
 #import "LoopBackground.h"
 #import "LoopFocus.h"
+#import "LoopFocusOverlay.h"
 #import "LoopGuard.h"
 #import "LoopPlayback.h"
 
@@ -18,6 +19,7 @@ static const UInt32 LoopFocusHotKeyID = 3;
 @property (nonatomic, strong) LoopBackground *background;
 @property (nonatomic, strong) LoopGuard *guard;
 @property (nonatomic, strong) LoopFocus *focus;
+@property (nonatomic, strong) LoopFocusOverlay *focusOverlay;
 @property (nonatomic, strong, nullable) NSTask *panel;
 @property (nonatomic, strong, nullable) NSTask *capture;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
@@ -56,6 +58,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.guard = [LoopGuard new];
     [self.guard start];
     self.focus = [LoopFocus new];
+    self.focusOverlay = [LoopFocusOverlay new];
     self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:nil];
@@ -88,13 +91,9 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     }
 }
 
-// The countdown sits next to the icon in the menu bar while a Pomodoro period runs.
+// While a Pomodoro period runs, the countdown floats at a fixed place below the notch, not in the menu bar.
 - (void)showFocusTime {
-    NSStatusBarButton *button = self.focusItem.button;
-    NSString *title = self.focus.statusTitle;
-    button.title = title ?: @"";
-    button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
-    button.imagePosition = title ? NSImageLeft : NSImageOnly;
+    [self.focusOverlay showTitle:self.focus.statusTitle phase:self.focus.phase paused:self.focus.paused];
 }
 
 - (void)focusChanged {
