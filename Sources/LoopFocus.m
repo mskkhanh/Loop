@@ -1,0 +1,312 @@
+#import "LoopFocus.h"
+#import <AppKit/AppKit.h>
+
+static NSString *const WorkMinutesKey = @"Focus.workMinutes";
+static NSString *const BreakMinutesKey = @"Focus.breakMinutes";
+static NSString *const AppsKey = @"Focus.apps";
+static NSString *const PhaseKey = @"Focus.phase";
+static NSString *const StartKey = @"Focus.startedAt";
+static NSString *const EndKey = @"Focus.endsAt";
+static NSString *const HistoryKey = @"Focus.history";
+
+static NSString *const PhaseIdle = @"idle";
+static NSString *const PhaseWork = @"work";
+static NSString *const PhaseBreak = @"break";
+
+static const NSInteger DefaultWork = 25, DefaultBreak = 5, MaxWork = 180, MaxBreak = 60, MaxApps = 50;
+// A running app that does not quit (for example one that asks to save a document) is asked again after this.
+static const NSTimeInterval RetrySeconds = 3;
+// A focus period stopped within this time does not count.
+static const NSTimeInterval MinimumSeconds = 5;
+
+// Statistics are kept per day: "2026-12-09" -> @{seconds, sessions}. Sessions are finished focus periods.
+static NSString *DayKey(NSDate *date) {
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.dateFormat = @"yyyy-MM-dd";
+    });
+    return [formatter stringFromDate:date];
+}
+
+static NSString *WeekdayLabel(NSDate *date) {
+    NSInteger weekday = [NSCalendar.currentCalendar component:NSCalendarUnitWeekday fromDate:date];
+    return weekday == 1 ? @"CN" : [NSString stringWithFormat:@"T%ld", (long)weekday];
+}
+
+@implementation LoopFocus {
+    NSUserDefaults *_defaults;
+    NSString *_phase;
+    NSDate *_startedAt;
+    NSDate *_endsAt;
+    NSTimer *_timer;
+    BOOL _observing;
+    NSMutableDictionary<NSNumber *, NSDate *> *_attempts;
+    NSString *_message;
+    NSInteger _ticks;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _defaults = NSUserDefaults.standardUserDefaults;
+    _attempts = [NSMutableDictionary dictionary];
+    _phase = PhaseIdle;
+    // A period that was running when Loop quit continues if its time has not run out.
+    NSString *phase = [_defaults stringForKey:PhaseKey];
+    NSDate *start = [NSDate dateWithTimeIntervalSince1970:[_defaults doubleForKey:StartKey]];
+    NSDate *end = [NSDate dateWithTimeIntervalSince1970:[_defaults doubleForKey:EndKey]];
+    if (([phase isEqual:PhaseWork] || [phase isEqual:PhaseBreak]) && end.timeIntervalSinceNow > 0) {
+        _phase = phase;
+        _startedAt = start;
+        _endsAt = end;
+    } else {
+        // Loop was closed during a period that has already ended. A focus period still counts until it ended.
+        if ([phase isEqual:PhaseWork]) {
+            _startedAt = start;
+            _endsAt = end;
+            [self recordFinished:YES];
+        }
+        [self clear];
+    }
+    return self;
+}
+
+- (void)resume {
+    [self refreshRuntime];
+    [self changed];
+}
+
+- (NSInteger)workMinutes {
+    NSInteger value = [_defaults integerForKey:WorkMinutesKey];
+    return value < 1 ? DefaultWork : MIN(value, MaxWork);
+}
+
+- (NSInteger)breakMinutes {
+    NSInteger value = [_defaults integerForKey:BreakMinutesKey];
+    return value < 1 ? DefaultBreak : MIN(value, MaxBreak);
+}
+
+- (NSArray<NSDictionary *> *)apps {
+    NSArray *apps = [_defaults arrayForKey:AppsKey];
+    return [apps isKindOfClass:NSArray.class] ? apps : @[];
+}
+
+- (BOOL)working { return [_phase isEqual:PhaseWork]; }
+
+- (void)changed {
+    if (self.onChange) self.onChange();
+}
+
+#pragma mark Phases
+
+- (void)begin:(NSString *)phase {
+    _phase = phase;
+    _startedAt = NSDate.date;
+    _endsAt = [NSDate dateWithTimeIntervalSinceNow:60.0 * ([phase isEqual:PhaseWork] ? self.workMinutes : self.breakMinutes)];
+    [_defaults setObject:phase forKey:PhaseKey];
+    [_defaults setDouble:_startedAt.timeIntervalSince1970 forKey:StartKey];
+    [_defaults setDouble:_endsAt.timeIntervalSince1970 forKey:EndKey];
+    [self refreshRuntime];
+    [self enforce];
+}
+
+- (void)clear {
+    _phase = PhaseIdle;
+    _startedAt = nil;
+    _endsAt = nil;
+    [_defaults removeObjectForKey:PhaseKey];
+    [_defaults removeObjectForKey:StartKey];
+    [_defaults removeObjectForKey:EndKey];
+    [self refreshRuntime];
+}
+
+// The timer runs only while a period runs, and apps are watched only while it is a focus period.
+- (void)refreshRuntime {
+    BOOL running = ![_phase isEqual:PhaseIdle];
+    if (running && !_timer) {
+        __weak LoopFocus *weakSelf = self;
+        _timer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) { [weakSelf tick]; }];
+        _timer.tolerance = 0.2;
+    } else if (!running) {
+        [_timer invalidate];
+        _timer = nil;
+    }
+    NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
+    if (self.working && !_observing) {
+        [center addObserver:self selector:@selector(applicationLaunched:)
+                       name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+        _observing = YES;
+    } else if (!self.working && _observing) {
+        [center removeObserver:self name:NSWorkspaceDidLaunchApplicationNotification object:nil];
+        _observing = NO;
+        [_attempts removeAllObjects];
+    }
+}
+
+- (void)tick {
+    if (_endsAt.timeIntervalSinceNow <= 0) {
+        // After a sleep longer than the period, the next period starts now.
+        BOOL wasWorking = self.working;
+        if (wasWorking) [self recordFinished:YES];
+        [self begin:wasWorking ? PhaseBreak : PhaseWork];
+        [[NSSound soundNamed:@"Glass"] play];
+        [self changed];
+        return;
+    }
+    [self enforce];
+    if (self.onTick) self.onTick();
+    // The statistics grow with the running focus period, so an open window gets them again now and then.
+    if (++_ticks % 15 == 0) [self changed];
+}
+
+- (void)start {
+    if ([_phase isEqual:PhaseIdle]) [self begin:PhaseWork];
+}
+
+- (void)stop {
+    if (self.working) [self recordFinished:NO];
+    [self clear];
+}
+
+#pragma mark Blocking
+
+- (void)applicationLaunched:(NSNotification *)notification {
+    [self enforce];
+}
+
+- (void)enforce {
+    if (!self.working) return;
+    NSSet *blocked = [NSSet setWithArray:[self.apps valueForKey:@"id"]];
+    if (!blocked.count) return;
+    NSDate *now = NSDate.date;
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+        if (app.terminated || !app.bundleIdentifier || ![blocked containsObject:app.bundleIdentifier]) continue;
+        NSDate *last = _attempts[@(app.processIdentifier)];
+        if (last && [now timeIntervalSinceDate:last] < RetrySeconds) continue;
+        _attempts[@(app.processIdentifier)] = now;
+        [app terminate];
+    }
+}
+
+- (void)addAppAtPath:(NSString *)path {
+    NSBundle *bundle = [path.pathExtension isEqual:@"app"] ? [NSBundle bundleWithPath:path] : nil;
+    NSString *identifier = bundle.bundleIdentifier;
+    if (!identifier.length) {
+        _message = @"Không đọc được app này.";
+        return;
+    }
+    if ([identifier hasPrefix:@"com.mskkhanh.Loop"] || [identifier isEqual:@"com.apple.finder"]) {
+        _message = @"Không thể chặn Loop hoặc Finder.";
+        return;
+    }
+    NSMutableArray *apps = [self.apps mutableCopy];
+    for (NSDictionary *app in apps) if ([app[@"id"] isEqual:identifier]) return;
+    if (apps.count >= MaxApps) {
+        _message = @"Danh sách đã đầy.";
+        return;
+    }
+    NSString *name = [NSFileManager.defaultManager displayNameAtPath:path];
+    if ([name.pathExtension isEqual:@"app"]) name = name.stringByDeletingPathExtension;
+    [apps addObject:@{@"id": identifier, @"name": name}];
+    [_defaults setObject:apps forKey:AppsKey];
+}
+
+#pragma mark Statistics
+
+- (NSDictionary *)day:(NSString *)key {
+    NSDictionary *history = [_defaults dictionaryForKey:HistoryKey];
+    NSDictionary *day = history[key];
+    return [day isKindOfClass:NSDictionary.class] ? day : @{};
+}
+
+// Adds the time of the focus period that is ending: until now, but never past the planned end.
+- (void)recordFinished:(BOOL)finished {
+    NSTimeInterval seconds = MIN(NSDate.date.timeIntervalSinceReferenceDate, _endsAt.timeIntervalSinceReferenceDate) -
+                             _startedAt.timeIntervalSinceReferenceDate;
+    if (seconds < MinimumSeconds) return;
+    NSString *key = DayKey(NSDate.date);
+    NSDictionary *day = [self day:key];
+    NSMutableDictionary *history = [[_defaults dictionaryForKey:HistoryKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    history[key] = @{@"seconds": @([day[@"seconds"] doubleValue] + seconds),
+                     @"sessions": @([day[@"sessions"] integerValue] + (finished ? 1 : 0))};
+    [_defaults setObject:history forKey:HistoryKey];
+}
+
+// The focus period that runs now counts as it goes, before it is saved.
+- (NSTimeInterval)runningSeconds {
+    if (!self.working) return 0;
+    return MAX(0.0, MIN(NSDate.date.timeIntervalSinceReferenceDate, _endsAt.timeIntervalSinceReferenceDate) -
+                  _startedAt.timeIntervalSinceReferenceDate);
+}
+
+- (NSDictionary *)statistics {
+    NSDictionary *history = [_defaults dictionaryForKey:HistoryKey];
+    NSTimeInterval running = self.runningSeconds;
+    NSCalendar *calendar = NSCalendar.currentCalendar;
+    NSMutableArray *days = [NSMutableArray array];
+    double week = 0, month = 0, total = 0;
+    NSInteger sessions = 0;
+    for (NSDictionary *day in history.allValues) {
+        if (![day isKindOfClass:NSDictionary.class]) continue;
+        total += [day[@"seconds"] doubleValue];
+        sessions += [day[@"sessions"] integerValue];
+    }
+    for (NSInteger back = 29; back >= 0; back--) {
+        NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:-back toDate:NSDate.date options:0];
+        double seconds = [[self day:DayKey(date)][@"seconds"] doubleValue] + (back == 0 ? running : 0);
+        month += seconds;
+        if (back < 7) {
+            week += seconds;
+            [days addObject:@{@"label": WeekdayLabel(date), @"seconds": @(seconds)}];
+        }
+    }
+    NSDictionary *today = [self day:DayKey(NSDate.date)];
+    return @{@"days": days, @"today": days.lastObject[@"seconds"], @"week": @(week), @"month": @(month),
+             @"total": @(total + running), @"sessions": @(sessions), @"sessionsToday": today[@"sessions"] ?: @0};
+}
+
+#pragma mark Commands and state
+
+- (nullable NSString *)statusTitle {
+    if ([_phase isEqual:PhaseIdle]) return nil;
+    NSInteger left = MAX(0, (NSInteger)ceil(_endsAt.timeIntervalSinceNow));
+    NSString *time = [NSString stringWithFormat:@"%02ld:%02ld", (long)(left / 60), (long)(left % 60)];
+    return self.working ? time : [@"Nghỉ " stringByAppendingString:time];
+}
+
+- (NSDictionary *)state {
+    return @{@"phase": _phase, @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
+             @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
+             @"stats": self.statistics, @"message": _message ?: @""};
+}
+
+- (void)handleCommand:(NSDictionary *)request {
+    NSString *command = request[@"command"];
+    _message = nil;
+    if ([command isEqual:@"focusStart"]) {
+        [self start];
+    } else if ([command isEqual:@"focusStop"]) {
+        [self stop];
+    } else if ([command isEqual:@"focusMinutes"]) {
+        NSNumber *work = request[@"work"], *rest = request[@"break"];
+        if ([work isKindOfClass:NSNumber.class]) [_defaults setInteger:MAX(1, MIN(work.integerValue, MaxWork)) forKey:WorkMinutesKey];
+        if ([rest isKindOfClass:NSNumber.class]) [_defaults setInteger:MAX(1, MIN(rest.integerValue, MaxBreak)) forKey:BreakMinutesKey];
+    } else if ([command isEqual:@"focusAddApps"]) {
+        NSArray *paths = request[@"paths"];
+        if ([paths isKindOfClass:NSArray.class]) {
+            for (id path in paths) if ([path isKindOfClass:NSString.class]) [self addAppAtPath:path];
+        }
+        [self enforce];
+    } else if ([command isEqual:@"focusRemoveApp"]) {
+        NSString *identifier = request[@"id"];
+        if (![identifier isKindOfClass:NSString.class]) return;
+        NSMutableArray *apps = [self.apps mutableCopy];
+        for (NSDictionary *app in self.apps) if ([app[@"id"] isEqual:identifier]) [apps removeObject:app];
+        [_defaults setObject:apps forKey:AppsKey];
+    }
+    [self changed];
+}
+
+@end

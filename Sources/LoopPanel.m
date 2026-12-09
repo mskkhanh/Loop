@@ -3,6 +3,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "LoopPlayback.h"
 #import "LoopChannel.h"
+#import "LoopFocusWindow.h"
 #import "LoopSettings.h"
 
 static const CGFloat PanelWidth = 318;
@@ -171,6 +172,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, copy) void (^resize)(NSSize);
 @property (nonatomic, copy) void (^showPicker)(void);
 @property (nonatomic, copy) void (^showSettings)(void);
+@property (nonatomic, copy) void (^showFocus)(void);
 @property (nonatomic, strong) TrackTable *table;
 @property (nonatomic, strong) NSScrollView *scroll;
 @property (nonatomic, strong) NSTextField *emptyLabel;
@@ -439,6 +441,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
                                        action:@selector(startCapture) keyEquivalent:@""];
     capture.image = Icon(@"viewfinder");
     capture.target = self;
+    NSMenuItem *focus = [menu addItemWithTitle:@"Pomodoro…"
+                                        action:@selector(openFocus) keyEquivalent:@""];
+    focus.image = Icon(@"timer");
+    focus.target = self;
     NSMenuItem *settings = [menu addItemWithTitle:@"Tiến trình nền…"
                                         action:@selector(openBackgroundSettings) keyEquivalent:@""];
     settings.target = self;
@@ -456,6 +462,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     _showingMenu = YES;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:button];
     _showingMenu = NO;
+}
+
+- (void)openFocus {
+    if (self.showFocus) self.showFocus();
 }
 
 - (void)openBackgroundSettings {
@@ -498,6 +508,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, strong) LoopPanel *controller;
 @property (nonatomic, strong) LoopChannel *channel;
 @property (nonatomic, strong, nullable) LoopSettings *settings;
+@property (nonatomic, strong, nullable) LoopFocusWindow *focusWindow;
 @property (nonatomic, strong, nullable) NSOpenPanel *picker;
 @property (nonatomic, strong, nullable) id monitor;
 @property (nonatomic, strong, nullable) NSTimer *pointerTimer;
@@ -529,12 +540,17 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
     self.controller.showPicker = ^{ [weakSelf chooseFile]; };
     self.controller.showSettings = ^{ [weakSelf showBackgroundSettings]; };
+    self.controller.showFocus = ^{ [weakSelf showFocusWindow]; };
 
     [self.channel receive:^(NSDictionary *state) {
         LoopPanelApp *app = weakSelf;
         if (!app) return;
         if (!state || [state[@"close"] boolValue]) {
             [NSApp terminate:nil];
+            return;
+        }
+        if (state[@"focus"]) {
+            [app.focusWindow refresh:state[@"focus"]];
             return;
         }
         NSArray *widgets = state[@"widgets"];
@@ -629,8 +645,21 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     [self.channel send:@{@"command": @"backgroundSettings"}];
 }
 
+- (void)showFocusWindow {
+    __weak LoopChannel *channel = self.channel;
+    self.focusWindow = [[LoopFocusWindow alloc] initWithSend:^(NSDictionary *request) {
+        [channel send:request];
+    }];
+    self.focusWindow.window.delegate = self;
+    [self.window orderOut:nil];
+    if (@available(macOS 14.0, *)) [NSApp activate];
+    else [NSApp activateIgnoringOtherApps:YES];
+    [self.focusWindow showWindow:nil];
+    [self.channel send:@{@"command": @"focusOpen"}];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
-    if (notification.object == self.settings.window) [NSApp terminate:nil];
+    if (notification.object == self.settings.window || notification.object == self.focusWindow.window) [NSApp terminate:nil];
 }
 
 - (void)chooseFile {

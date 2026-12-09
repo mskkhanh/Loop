@@ -2,6 +2,7 @@
 #import <Carbon/Carbon.h>
 #import "LoopChannel.h"
 #import "LoopBackground.h"
+#import "LoopFocus.h"
 #import "LoopGuard.h"
 #import "LoopPlayback.h"
 
@@ -14,6 +15,7 @@ static const UInt32 LoopCaptureHotKeyID = 2;
 @property (nonatomic, strong) LoopPlayback *playback;
 @property (nonatomic, strong) LoopBackground *background;
 @property (nonatomic, strong) LoopGuard *guard;
+@property (nonatomic, strong) LoopFocus *focus;
 @property (nonatomic, strong, nullable) NSTask *panel;
 @property (nonatomic, strong, nullable) NSTask *capture;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
@@ -47,6 +49,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     [self.background applyDefaults];
     self.guard = [LoopGuard new];
     [self.guard start];
+    self.focus = [LoopFocus new];
     self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:nil];
@@ -59,10 +62,27 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
     __weak LoopAgent *weakSelf = self;
     self.playback.onChange = ^{ [weakSelf sendState]; };
+    self.focus.onChange = ^{ [weakSelf focusChanged]; };
+    self.focus.onTick = ^{ [weakSelf showFocusTime]; };
+    [self.focus resume];
     [self registerShortcuts];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.statusItem.button performClick:nil]; });
     }
+}
+
+// The countdown sits next to the icon in the menu bar while a Pomodoro period runs.
+- (void)showFocusTime {
+    NSStatusBarButton *button = self.statusItem.button;
+    NSString *title = self.focus.statusTitle;
+    button.title = title ?: @"";
+    button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+    button.imagePosition = title ? NSImageLeft : NSImageOnly;
+}
+
+- (void)focusChanged {
+    [self showFocusTime];
+    [self.channel send:@{@"focus": self.focus.state}];
 }
 
 - (void)registerShortcuts {
@@ -176,6 +196,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         [self.guard setEnabled:enabled.boolValue forRule:identifier reply:^(NSArray *rules, BOOL success) {
             [channel send:@{@"rules": rules, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
         }];
+    } else if ([command isEqual:@"focusOpen"]) {
+        [self.channel send:@{@"focus": self.focus.state}];
+    } else if ([command hasPrefix:@"focus"]) {
+        [self.focus handleCommand:request];
     } else if ([command isEqual:@"capture"]) {
         [self beginCapture];
     } else if ([command isEqual:@"toggle"]) {

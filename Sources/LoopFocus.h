@@ -1,0 +1,18 @@
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+// Pomodoro. While a focus period runs, the apps the user picked are quit and cannot be opened.
+// The time spent in focus periods is counted per day for the statistics.
+@interface LoopFocus : NSObject
+// onChange: the phase, settings, app list or statistics changed. onTick: once a second while a period runs.
+@property (nonatomic, copy, nullable) void (^onChange)(void);
+@property (nonatomic, copy, nullable) void (^onTick)(void);
+// The countdown for the menu bar, nil when no period runs.
+@property (nonatomic, readonly, nullable) NSString *statusTitle;
+- (void)resume;
+- (NSDictionary *)state;
+- (void)handleCommand:(NSDictionary *)request;
+@end
+
+NS_ASSUME_NONNULL_END
