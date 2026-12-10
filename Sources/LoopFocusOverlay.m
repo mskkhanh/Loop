@@ -1,6 +1,6 @@
 #import "LoopFocusOverlay.h"
 
-static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
+static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCornerRadius = 5;
 
 @interface LoopPillView : NSView
 @property (nonatomic, copy) void (^onRightClick)(void);
@@ -61,7 +61,7 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0;
     pill.onRightClick = ^{ if (weakSelf.onOpen) weakSelf.onOpen(); };
     pill.wantsLayer = YES;
     pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
-    pill.layer.cornerRadius = PillHeight / 2;
+    pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
     pill.onHover = ^(BOOL inside) { [weakSelf hover:inside]; };
     _panel.contentView = pill;
     [pill updateTrackingAreas];
