@@ -287,6 +287,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
 // A double-click on the clock: the Pomodoro window on its statistics tab, opening it first if it is closed.
 - (void)openFocusStats {
+    if (self.capture.isRunning) return;   // like the right-click, nothing opens while a capture is on
     if (self.panel.isRunning && self.panelIsFocus) {
         [self.channel send:@{@"focus": self.focus.state, @"tab": @1}];
         return;

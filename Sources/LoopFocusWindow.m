@@ -12,13 +12,9 @@ static NSArray<NSNumber *> *BreakPresets(void) { return @[@5, @10, @15]; }
 static NSString *FormatCompact(double seconds) {
     NSInteger minutes = (NSInteger)llround(seconds / 60);
     if (minutes < 60) return [NSString stringWithFormat:@"%ldp", (long)minutes];
+    // From 100 hours the minutes are left out, so the numbers stay narrow.
+    if (minutes >= 100 * 60) return [NSString stringWithFormat:@"%ldg", (long)(minutes / 60)];
     return [NSString stringWithFormat:@"%ldg%02ldp", (long)(minutes / 60), (long)(minutes % 60)];
-}
-
-static NSString *FormatShort(double seconds) {
-    NSInteger minutes = (NSInteger)llround(seconds / 60);
-    return minutes < 60 ? [NSString stringWithFormat:@"%ldp", (long)minutes]
-                        : [NSString stringWithFormat:@"%.1fg", minutes / 60.0];
 }
 
 static NSImage *TabIcon(NSString *symbol, NSString *name) {
@@ -56,7 +52,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
                              NSParagraphStyleAttributeName: center};
     // A faint line under the bars, so that a day with no focus time still shows its place.
     [[NSColor colorWithWhite:1 alpha:0.12] setFill];
-    NSRectFill(NSMakeRect(0, labelHeight - 3, NSWidth(self.bounds), 1));
+    NSRectFillUsingOperation(NSMakeRect(0, labelHeight - 3, NSWidth(self.bounds), 1), NSCompositingOperationSourceOver);
     for (NSUInteger i = 0; i < self.days.count; i++) {
         BOOL today = i + 1 == self.days.count;
         double seconds = [self.days[i][@"seconds"] doubleValue];
@@ -67,7 +63,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
         if (bar > 0) [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, labelHeight, width, bar) xRadius:5 yRadius:5] fill];
         [self.days[i][@"label"] drawInRect:NSMakeRect(i * slot, 0, slot, labelHeight - 4) withAttributes:today ? strong : small];
         if (seconds >= 30) {
-            [FormatShort(seconds) drawInRect:NSMakeRect(i * slot, labelHeight + bar + 2, slot, valueHeight) withAttributes:today ? strong : small];
+            [FormatCompact(seconds) drawInRect:NSMakeRect(i * slot, labelHeight + bar + 2, slot, valueHeight) withAttributes:today ? strong : small];
         }
     }
 }
