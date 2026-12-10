@@ -4,12 +4,14 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
 
 @interface LoopPillView : NSView
 @property (nonatomic, copy) void (^onRightClick)(void);
+@property (nonatomic, copy) void (^onDoubleClick)(void);
 @property (nonatomic, copy) void (^onHover)(BOOL inside);
 @end
 
 @implementation LoopPillView
 // The label inside is not clickable: every click lands on the pill.
 - (NSView *)hitTest:(NSPoint)point { return NSPointInRect(point, self.frame) ? self : nil; }
+- (void)mouseDown:(NSEvent *)event { if (event.clickCount == 2 && self.onDoubleClick) self.onDoubleClick(); }
 - (void)rightMouseDown:(NSEvent *)event { if (self.onRightClick) self.onRightClick(); }
 
 // Hovering works while Loop is in the background, so the area is active always.
@@ -62,6 +64,7 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
     pill.wantsLayer = YES;
     pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
     pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
+    pill.onDoubleClick = ^{ if (weakSelf.onOpenStats) weakSelf.onOpenStats(); };
     pill.onHover = ^(BOOL inside) { [weakSelf hover:inside]; };
     _panel.contentView = pill;
     [pill updateTrackingAreas];
