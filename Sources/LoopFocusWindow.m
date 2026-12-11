@@ -8,13 +8,10 @@ static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60;
 static NSArray<NSNumber *> *WorkPresets(void) { return @[@5, @10, @15, @20, @25, @30, @45, @60, @90, @120]; }
 static NSArray<NSNumber *> *BreakPresets(void) { return @[@5, @10, @15]; }
 
-// A time for the big numbers: 45p, 1g05p.
+// A time as hh:mm, like 05:19 or 123:45.
 static NSString *FormatCompact(double seconds) {
     NSInteger minutes = (NSInteger)llround(seconds / 60);
-    if (minutes < 60) return [NSString stringWithFormat:@"%ldp", (long)minutes];
-    // From 100 hours the minutes are left out, so the numbers stay narrow.
-    if (minutes >= 100 * 60) return [NSString stringWithFormat:@"%ldg", (long)(minutes / 60)];
-    return [NSString stringWithFormat:@"%ldg%02ldp", (long)(minutes / 60), (long)(minutes % 60)];
+    return [NSString stringWithFormat:@"%02ld:%02ld", (long)(minutes / 60), (long)(minutes % 60)];
 }
 
 static NSImage *TabIcon(NSString *symbol, NSString *name) {
@@ -311,7 +308,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 // One big number with a small name under it.
 - (NSStackView *)statTile:(NSString *)name identifier:(NSString *)identifier {
     NSTextField *value = [NSTextField labelWithString:@"–"];
-    value.font = [NSFont monospacedDigitSystemFontOfSize:19 weight:NSFontWeightSemibold];
+    value.font = [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightMedium];
     value.textColor = NSColor.labelColor;
     value.alignment = NSTextAlignmentCenter;
     self.statValues[identifier] = value;
