@@ -6,6 +6,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface LoopFocusWindow : NSWindowController
 - (instancetype)initWithSend:(void (^)(NSDictionary *))send;
 - (void)refresh:(NSDictionary *)state;
+// 0 is the times, 1 the statistics, 2 the blocked apps.
+- (void)showTab:(NSInteger)tab;
 @end
 
 NS_ASSUME_NONNULL_END

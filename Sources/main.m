@@ -27,6 +27,7 @@ static const UInt32 LoopFocusStopHotKeyID = 4;
 @property (nonatomic) BOOL capturePending;
 @property (nonatomic) BOOL focusPending;
 @property (nonatomic) BOOL panelIsFocus;
+@property (nonatomic) BOOL focusStatsPending;   // the window being opened shows the statistics tab
 - (void)beginCapture;
 @end
 
@@ -76,6 +77,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.focus.onChange = ^{ [weakSelf focusChanged]; };
     self.focus.onTick = ^{ [weakSelf showFocusTime]; };
     self.focusOverlay.onOpen = ^{ [weakSelf openFocusWindow]; };
+    self.focusOverlay.onOpenStats = ^{ [weakSelf openFocusStats]; };
     [self.focus resume];
     [self registerShortcuts];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
@@ -215,7 +217,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         }];
     } else if ([command isEqual:@"focusOpen"]) {
         self.panelIsFocus = YES;
-        [self.channel send:@{@"focus": self.focus.state}];
+        NSMutableDictionary *message = [@{@"focus": self.focus.state} mutableCopy];
+        if (self.focusStatsPending) message[@"tab"] = @1;
+        self.focusStatsPending = NO;
+        [self.channel send:message];
     } else if ([command hasPrefix:@"focus"]) {
         [self.focus handleCommand:request];
     } else if ([command isEqual:@"capture"]) {
@@ -278,6 +283,17 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     } else {
         [self launchPanelForFocus:YES];
     }
+}
+
+// A double-click on the clock: the Pomodoro window on its statistics tab, opening it first if it is closed.
+- (void)openFocusStats {
+    if (self.capture.isRunning) return;   // like the right-click, nothing opens while a capture is on
+    if (self.panel.isRunning && self.panelIsFocus) {
+        [self.channel send:@{@"focus": self.focus.state, @"tab": @1}];
+        return;
+    }
+    self.focusStatsPending = YES;
+    [self openFocusWindow];
 }
 
 - (void)launchPanelForFocus:(BOOL)focus {

@@ -8,16 +8,10 @@ static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60;
 static NSArray<NSNumber *> *WorkPresets(void) { return @[@5, @10, @15, @20, @25, @30, @45, @60, @90, @120]; }
 static NSArray<NSNumber *> *BreakPresets(void) { return @[@5, @10, @15]; }
 
-static NSString *FormatTime(double seconds) {
+// A time as hh:mm, like 05:19 or 123:45.
+static NSString *FormatCompact(double seconds) {
     NSInteger minutes = (NSInteger)llround(seconds / 60);
-    if (minutes < 60) return [NSString stringWithFormat:@"%ld phút", (long)minutes];
-    return [NSString stringWithFormat:@"%ld giờ %02ld phút", (long)(minutes / 60), (long)(minutes % 60)];
-}
-
-static NSString *FormatShort(double seconds) {
-    NSInteger minutes = (NSInteger)llround(seconds / 60);
-    return minutes < 60 ? [NSString stringWithFormat:@"%ldp", (long)minutes]
-                        : [NSString stringWithFormat:@"%.1fg", minutes / 60.0];
+    return [NSString stringWithFormat:@"%02ld:%02ld", (long)(minutes / 60), (long)(minutes % 60)];
 }
 
 static NSImage *TabIcon(NSString *symbol, NSString *name) {
@@ -39,27 +33,34 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 
 - (void)drawRect:(NSRect)dirtyRect {
     if (!self.days.count) return;
-    const CGFloat labelHeight = 16, valueHeight = 14;
+    const CGFloat labelHeight = 20, valueHeight = 18;
     CGFloat height = NSHeight(self.bounds) - labelHeight - valueHeight;
     CGFloat slot = NSWidth(self.bounds) / self.days.count;
-    CGFloat width = MIN(26, slot - 10);
+    CGFloat width = MIN(36, slot - 8);
     double most = 1;
     for (NSDictionary *day in self.days) most = MAX(most, [day[@"seconds"] doubleValue]);
     NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
     center.alignment = NSTextAlignmentCenter;
-    NSDictionary *small = @{NSFontAttributeName: [NSFont systemFontOfSize:10],
-                            NSForegroundColorAttributeName: NSColor.secondaryLabelColor,
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+    NSFont *bold = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightSemibold];
+    NSDictionary *small = @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.secondaryLabelColor,
                             NSParagraphStyleAttributeName: center};
+    NSDictionary *strong = @{NSFontAttributeName: bold, NSForegroundColorAttributeName: NSColor.labelColor,
+                             NSParagraphStyleAttributeName: center};
+    // A faint line under the bars, so that a day with no focus time still shows its place.
+    [[NSColor colorWithWhite:1 alpha:0.12] setFill];
+    NSRectFillUsingOperation(NSMakeRect(0, labelHeight - 3, NSWidth(self.bounds), 1), NSCompositingOperationSourceOver);
     for (NSUInteger i = 0; i < self.days.count; i++) {
+        BOOL today = i + 1 == self.days.count;
         double seconds = [self.days[i][@"seconds"] doubleValue];
         CGFloat x = i * slot + (slot - width) / 2;
-        CGFloat bar = seconds > 0 ? MAX(3, (CGFloat)(seconds / most) * height) : 0;
+        CGFloat bar = seconds > 0 ? MAX(4, (CGFloat)(seconds / most) * height) : 0;
         NSColor *color = NSColor.controlAccentColor;
-        [(i + 1 == self.days.count ? color : [color colorWithAlphaComponent:0.5]) setFill];
-        if (bar > 0) [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, labelHeight, width, bar) xRadius:3 yRadius:3] fill];
-        [self.days[i][@"label"] drawInRect:NSMakeRect(i * slot, 0, slot, labelHeight - 2) withAttributes:small];
+        [(today ? color : [color colorWithAlphaComponent:0.45]) setFill];
+        if (bar > 0) [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, labelHeight, width, bar) xRadius:5 yRadius:5] fill];
+        [self.days[i][@"label"] drawInRect:NSMakeRect(i * slot, 0, slot, labelHeight - 4) withAttributes:today ? strong : small];
         if (seconds >= 30) {
-            [FormatShort(seconds) drawInRect:NSMakeRect(i * slot, labelHeight + bar + 1, slot, valueHeight) withAttributes:small];
+            [FormatCompact(seconds) drawInRect:NSMakeRect(i * slot, labelHeight + bar + 2, slot, valueHeight) withAttributes:today ? strong : small];
         }
     }
 }
@@ -140,6 +141,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @property (nonatomic, strong) NSStackView *appsHolder;
 @property (nonatomic, copy) NSArray *shownApps;
 @property (nonatomic, strong) LoopBars *bars;
+@property (nonatomic, strong) NSTextField *sessionsLine;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSTextField *> *statValues;
 @property (nonatomic, strong) NSTextField *message;
 @property (nonatomic) BOOL durationsShown;
@@ -303,39 +305,53 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     return panel;
 }
 
-- (NSStackView *)statRow:(NSString *)name identifier:(NSString *)identifier {
+// One big number with a small name under it.
+- (NSStackView *)statTile:(NSString *)name identifier:(NSString *)identifier {
     NSTextField *value = [NSTextField labelWithString:@"–"];
-    value.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
-    value.textColor = NSColor.secondaryLabelColor;
+    value.font = [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightMedium];
+    value.textColor = NSColor.labelColor;
+    value.alignment = NSTextAlignmentCenter;
     self.statValues[identifier] = value;
-    return LoopRow(name, value, nil);
+    NSTextField *caption = [NSTextField labelWithString:name];
+    caption.font = [NSFont systemFontOfSize:11];
+    caption.textColor = NSColor.secondaryLabelColor;
+    caption.alignment = NSTextAlignmentCenter;
+    NSStackView *tile = [NSStackView stackViewWithViews:@[value, caption]];
+    tile.orientation = NSUserInterfaceLayoutOrientationVertical;
+    tile.alignment = NSLayoutAttributeCenterX;
+    tile.spacing = 1;
+    return tile;
 }
 
+// Four big numbers in one row, then a large chart of the last seven days.
 - (NSStackView *)buildStats {
-    NSStackView *totals = LoopPlainGroup(@[
-        [self statRow:@"Hôm nay" identifier:@"today"],
-        [self statRow:@"7 ngày qua" identifier:@"week"],
-        [self statRow:@"30 ngày qua" identifier:@"month"],
-        [self statRow:@"Tổng cộng" identifier:@"total"],
-    ]);
+    NSStackView *tiles = [NSStackView stackViewWithViews:@[
+        [self statTile:@"Hôm nay" identifier:@"today"],
+        [self statTile:@"7 ngày" identifier:@"week"],
+        [self statTile:@"30 ngày" identifier:@"month"],
+        [self statTile:@"Tất cả" identifier:@"total"],
+    ]];
+    tiles.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    tiles.distribution = NSStackViewDistributionFillEqually;
+    tiles.spacing = 4;
+
     _bars = [LoopBars new];
     _bars.translatesAutoresizingMaskIntoConstraints = NO;
-    NSStackView *chartRow = [NSStackView stackViewWithViews:@[_bars]];
-    chartRow.edgeInsets = NSEdgeInsetsMake(8, 0, 8, 0);
-    [_bars.widthAnchor constraintEqualToAnchor:chartRow.widthAnchor].active = YES;
-    [_bars.heightAnchor constraintEqualToConstant:100].active = YES;
-    NSStackView *chart = chartRow;
+    [_bars.heightAnchor constraintEqualToConstant:190].active = YES;
 
-    NSTextField *totalsHeading = LoopHeading(@"Thời gian tập trung");
-    NSTextField *chartHeading = LoopHeading(@"7 ngày gần nhất");
-    NSStackView *panel = [NSStackView stackViewWithViews:@[totalsHeading, totals, chartHeading, chart]];
+    _sessionsLine = [NSTextField labelWithString:@""];
+    _sessionsLine.font = [NSFont systemFontOfSize:11];
+    _sessionsLine.textColor = NSColor.secondaryLabelColor;
+    _sessionsLine.alignment = NSTextAlignmentCenter;
+
+    NSStackView *panel = [NSStackView stackViewWithViews:@[tiles, _bars, _sessionsLine]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeLeading;
-    panel.spacing = 6;
-    [panel setCustomSpacing:14 afterView:totals];
+    panel.spacing = 12;
     [NSLayoutConstraint activateConstraints:@[
-        [totals.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-        [chart.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+        [tiles.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+        [_bars.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
+        [_sessionsLine.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
     ]];
     return panel;
 }
@@ -389,12 +405,11 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     }
     NSDictionary *stats = state[@"stats"];
     NSInteger today = [stats[@"sessionsToday"] integerValue], total = [stats[@"sessions"] integerValue];
-    self.statValues[@"today"].stringValue = [NSString stringWithFormat:@"%@ · %ld phiên",
-        FormatTime([stats[@"today"] doubleValue]), (long)today];
-    self.statValues[@"week"].stringValue = FormatTime([stats[@"week"] doubleValue]);
-    self.statValues[@"month"].stringValue = FormatTime([stats[@"month"] doubleValue]);
-    self.statValues[@"total"].stringValue = [NSString stringWithFormat:@"%@ · %ld phiên",
-        FormatTime([stats[@"total"] doubleValue]), (long)total];
+    self.statValues[@"today"].stringValue = FormatCompact([stats[@"today"] doubleValue]);
+    self.statValues[@"week"].stringValue = FormatCompact([stats[@"week"] doubleValue]);
+    self.statValues[@"month"].stringValue = FormatCompact([stats[@"month"] doubleValue]);
+    self.statValues[@"total"].stringValue = FormatCompact([stats[@"total"] doubleValue]);
+    self.sessionsLine.stringValue = [NSString stringWithFormat:@"%ld phiên hôm nay · %ld phiên tất cả", (long)today, (long)total];
     self.bars.days = stats[@"days"] ?: @[];
     NSString *message = state[@"message"];
     self.message.stringValue = message ?: @"";
@@ -418,6 +433,10 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [weakSelf.window close];
     });
+}
+
+- (void)showTab:(NSInteger)tab {
+    if (tab >= 0 && tab < (NSInteger)self.tabs.count) [self selectTab:tab];
 }
 
 - (void)tabClicked:(NSButton *)sender {

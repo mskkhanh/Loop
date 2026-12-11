@@ -573,6 +573,7 @@ static BOOL ScreenshotInProgress(void) {
         }
         if (state[@"focus"]) {
             [app.focusWindow refresh:state[@"focus"]];
+            if (state[@"tab"]) [app.focusWindow showTab:[state[@"tab"] integerValue]];
             return;
         }
         if (app.focusOnly) return;
