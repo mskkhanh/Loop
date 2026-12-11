@@ -297,7 +297,8 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
         frame = DragFrame(frame, NSMakePoint(NSMidX(frame), NSMidY(frame)), screens);
     } else {
         NSSize size = NSMakeSize(ceil(labelSize.width) + 2 * PillPadding, PillHeight);
-        CGFloat top = NSMaxY(screen.frame) - MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness);
+        // Under the notch, or under the menu bar (thickness + 2 is its real height, and does not change when it auto-hides).
+        CGFloat top = NSMaxY(screen.frame) - MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness + 2);
         NSPoint position = NSMakePoint(NSMidX(screen.frame), top);
         NSDictionary *stored = [NSUserDefaults.standardUserDefaults dictionaryForKey:ClockPositionKey];
         NSNumber *x = stored[@"x"], *y = stored[@"y"];
