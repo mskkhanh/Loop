@@ -1,18 +1,110 @@
 #import "LoopFocusOverlay.h"
 
-static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCornerRadius = 5;
+static NSString *const ClockPositionKey = @"Focus.clockPosition";
+static const CGFloat PillHeight = 20, PillPadding = 9, PillCornerRadius = 5;
+
+static NSRect FrameOnScreen(NSRect frame, NSRect bounds) {
+    frame.size.width = MIN(NSWidth(frame), NSWidth(bounds));
+    frame.size.height = MIN(NSHeight(frame), NSHeight(bounds));
+    frame.origin.x = MIN(MAX(NSMinX(frame), NSMinX(bounds)), NSMaxX(bounds) - NSWidth(frame));
+    frame.origin.y = MIN(MAX(NSMinY(frame), NSMinY(bounds)), NSMaxY(bounds) - NSHeight(frame));
+    return frame;
+}
+
+static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screens) {
+    NSRect closest = frame;
+    CGFloat distance = CGFLOAT_MAX;
+    for (NSScreen *screen in screens) {
+        NSRect candidate = FrameOnScreen(frame, screen.frame);
+        if (NSPointInRect(point, screen.frame)) return candidate;
+        // A gap between displays still needs a position on a single display.
+        CGFloat offset = hypot(NSMinX(candidate) - NSMinX(frame), NSMinY(candidate) - NSMinY(frame));
+        if (offset < distance) {
+            closest = candidate;
+            distance = offset;
+        }
+    }
+    return closest;
+}
+
+static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) {
+    // A saved centre can be as close to an edge as half the pill's size.
+    NSRect inset = NSInsetRect(bounds, MIN(20, size.width / 2), MIN(20, size.height / 2));
+    CGFloat centerY = position.y - size.height / 2;
+    return position.x >= NSMinX(inset) && position.x <= NSMaxX(inset) &&
+           centerY >= NSMinY(inset) && centerY <= NSMaxY(inset);
+}
+
+@interface LoopClockPanel : NSPanel
+@end
+
+@implementation LoopClockPanel
+// Both panels use the full screen frame, including the menu bar.
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen { return frame; }
+@end
 
 @interface LoopPillView : NSView
 @property (nonatomic, copy) void (^onRightClick)(void);
-@property (nonatomic, copy) void (^onDoubleClick)(void);
-@property (nonatomic, copy) void (^onHover)(BOOL inside);
+@property (nonatomic, copy) void (^onDoubleClick)(NSEventModifierFlags modifiers);
+@property (nonatomic, copy) void (^onHover)(void);
+@property (nonatomic, copy) void (^onDragStart)(void);
+@property (nonatomic, copy) void (^onMoved)(void);
+@property (nonatomic, readonly, getter=isDragging) BOOL dragging;
+- (void)cancelPress;
 @end
 
-@implementation LoopPillView
+@implementation LoopPillView {
+    BOOL _pressed;
+    NSPoint _mouseDownLocation, _mouseDownOrigin;
+    NSInteger _clickCount;
+    NSEventModifierFlags _clickModifiers;
+}
+
 // The label inside is not clickable: every click lands on the pill.
 - (NSView *)hitTest:(NSPoint)point { return NSPointInRect(point, self.frame) ? self : nil; }
-- (void)mouseDown:(NSEvent *)event { if (event.clickCount == 2 && self.onDoubleClick) self.onDoubleClick(); }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)rightMouseDown:(NSEvent *)event { if (self.onRightClick) self.onRightClick(); }
+
+- (void)mouseDown:(NSEvent *)event {
+    _pressed = YES;
+    _dragging = NO;
+    _mouseDownLocation = NSEvent.mouseLocation;
+    _mouseDownOrigin = self.window.frame.origin;
+    _clickCount = event.clickCount;
+    _clickModifiers = event.modifierFlags;
+}
+
+- (void)dragTo:(NSPoint)mouse {
+    if (!_pressed) return;
+    CGFloat dx = mouse.x - _mouseDownLocation.x, dy = mouse.y - _mouseDownLocation.y;
+    if (!_dragging) {
+        if (hypot(dx, dy) < 4) return;
+        _dragging = YES;
+        if (self.onDragStart) self.onDragStart();
+    }
+    NSRect frame = self.window.frame;
+    frame.origin = NSMakePoint(_mouseDownOrigin.x + dx, _mouseDownOrigin.y + dy);
+    [self.window setFrame:DragFrame(frame, mouse, NSScreen.screens) display:YES];
+}
+
+- (void)mouseDragged:(NSEvent *)event { [self dragTo:NSEvent.mouseLocation]; }
+
+- (void)mouseUp:(NSEvent *)event {
+    if (!_pressed) return;
+    [self dragTo:NSEvent.mouseLocation];
+    BOOL moved = _dragging;
+    [self cancelPress];
+    if (moved) {
+        if (self.onMoved) self.onMoved();
+    } else if (_clickCount == 2 && self.onDoubleClick) {
+        self.onDoubleClick(_clickModifiers);
+    }
+}
+
+- (void)cancelPress {
+    _pressed = NO;
+    _dragging = NO;
+}
 
 // Hovering works while Loop is in the background, so the area is active always.
 - (void)updateTrackingAreas {
@@ -29,12 +121,13 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
     [self updateTrackingAreas];
 }
 
-- (void)mouseEntered:(NSEvent *)event { if (self.onHover) self.onHover(YES); }
-- (void)mouseExited:(NSEvent *)event { if (self.onHover) self.onHover(NO); }
+- (void)mouseEntered:(NSEvent *)event { if (self.onHover) self.onHover(); }
+- (void)mouseExited:(NSEvent *)event { if (self.onHover) self.onHover(); }
 @end
 
 @implementation LoopFocusOverlay {
     NSPanel *_panel;
+    LoopPillView *_pill;
     NSTextField *_label;
     NSPanel *_tipPanel;        // the name of the task, shown at once when the mouse is over the clock
     NSTextField *_tipLabel;
@@ -46,7 +139,7 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
 - (instancetype)init {
     self = [super init];
     if (!self) return nil;
-    _panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, PillHeight)
+    _panel = [[LoopClockPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, PillHeight)
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     _panel.opaque = NO;
@@ -58,25 +151,31 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
     _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary |
                                 NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
 
-    LoopPillView *pill = [LoopPillView new];
+    _pill = [LoopPillView new];
     __weak LoopFocusOverlay *weakSelf = self;
-    pill.onRightClick = ^{ if (weakSelf.onOpen) weakSelf.onOpen(); };
-    pill.wantsLayer = YES;
-    pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
-    pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
-    pill.onDoubleClick = ^{ if (weakSelf.onOpenStats) weakSelf.onOpenStats(); };
-    pill.onHover = ^(BOOL inside) { [weakSelf hover:inside]; };
-    _panel.contentView = pill;
-    [pill updateTrackingAreas];
+    _pill.onRightClick = ^{ if (weakSelf.onOpen) weakSelf.onOpen(); };
+    _pill.wantsLayer = YES;
+    _pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
+    _pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
+    _pill.onDoubleClick = ^(NSEventModifierFlags modifiers) {
+        if (modifiers & NSEventModifierFlagOption) [weakSelf resetPosition];
+        else if (weakSelf.onOpenStats) weakSelf.onOpenStats();
+    };
+    _pill.onHover = ^{ [weakSelf checkMouse]; };
+    _pill.onDragStart = ^{ [weakSelf hover:NO]; };
+    _pill.onMoved = ^{ [weakSelf savePosition]; };
+    _panel.contentView = _pill;
+    [_pill updateTrackingAreas];
 
     _label = [NSTextField labelWithString:@""];
     _label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
     _label.alignment = NSTextAlignmentCenter;
+    _label.autoresizingMask = NSViewWidthSizable;
     _label.frame = NSMakeRect(0, 0, 100, 14);
-    [pill addSubview:_label];
+    [_pill addSubview:_label];
     _panel.accessibilityLabel = @"Đồng hồ Pomodoro";
 
-    _tipPanel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 24)
+    _tipPanel = [[LoopClockPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 24)
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     _tipPanel.opaque = NO;
@@ -98,8 +197,8 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
     _tipLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [tip addSubview:_tipLabel];
 
-    // The notch and the menu bar move with the display settings.
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(place)
+    // A saved position may be off-screen after a display is removed.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenParametersChanged:)
         name:NSApplicationDidChangeScreenParametersNotification object:nil];
     return self;
 }
@@ -111,6 +210,7 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
 
 - (void)showTitle:(NSString *)title task:(NSString *)task {
     if (!title) {
+        [_pill cancelPress];
         _hovering = NO;
         [_hoverTimer invalidate];
         _hoverTimer = nil;
@@ -121,11 +221,6 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
     _label.stringValue = title;
     _task = [task copy];
     _label.textColor = NSColor.whiteColor;   // always white, in every phase and when paused
-    [_label sizeToFit];
-    NSSize size = NSMakeSize(ceil(NSWidth(_label.frame)) + 2 * PillPadding, PillHeight);
-    _label.frame = NSMakeRect(PillPadding, round((PillHeight - NSHeight(_label.frame)) / 2),
-                              NSWidth(_label.frame), NSHeight(_label.frame));
-    [_panel setContentSize:size];
     [self place];
     [_panel orderFrontRegardless];
     if (!_hoverTimer) {
@@ -134,12 +229,16 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
             [weakSelf checkMouse];
         }];
     }
-    if (_hovering) [self showTip];   // follows a change of the task or of the clock width
+    [self checkMouse];
+}
+
+- (BOOL)mouseIsOverPill {
+    return _panel.isVisible && !_pill.isDragging && NSPointInRect(NSEvent.mouseLocation, NSInsetRect(_panel.frame, -1, -1));
 }
 
 // The same as the tracking area, in case macOS does not deliver the enter and exit events to this panel.
 - (void)checkMouse {
-    BOOL inside = NSPointInRect(NSEvent.mouseLocation, NSInsetRect(_panel.frame, -1, -1));
+    BOOL inside = [self mouseIsOverPill];
     if (inside != _hovering) [self hover:inside];
 }
 
@@ -149,31 +248,76 @@ static const CGFloat PillHeight = 20, PillPadding = 9, GapBelowBar = 0, PillCorn
     else [_tipPanel orderOut:nil];
 }
 
-// A small dark box with the task, just below the clock. Nothing to show when there is no task.
+// If there is a task, show it in a small dark box below the clock, or above it if there is no room.
 - (void)showTip {
-    if (!_task.length) {
+    NSScreen *screen = _panel.screen;
+    if (!_task.length || !screen) {
         [_tipPanel orderOut:nil];
         return;
     }
     _tipLabel.stringValue = _task;
     [_tipLabel sizeToFit];
-    CGFloat width = MIN(ceil(NSWidth(_tipLabel.frame)), 300), height = ceil(NSHeight(_tipLabel.frame));
+    NSRect bounds = screen.frame;
+    CGFloat width = MIN(ceil(NSWidth(_tipLabel.frame)), MIN(300, NSWidth(bounds) - 20));
+    CGFloat height = ceil(NSHeight(_tipLabel.frame));
     NSSize size = NSMakeSize(width + 20, height + 10);
     _tipLabel.frame = NSMakeRect(10, 5, width, height);
-    [_tipPanel setContentSize:size];
     NSRect clock = _panel.frame;
-    [_tipPanel setFrameOrigin:NSMakePoint(round(NSMidX(clock) - size.width / 2), NSMinY(clock) - 4 - size.height)];
+    CGFloat gap = 4;
+    CGFloat y = NSMinY(clock) - gap - size.height;
+    if (NSMinY(clock) - NSMinY(bounds) < MAX(40, size.height + gap)) y = NSMaxY(clock) + gap;
+    NSRect frame = NSMakeRect(round(NSMidX(clock) - size.width / 2), y, size.width, size.height);
+    [_tipPanel setFrame:FrameOnScreen(frame, bounds) display:YES];
     [_tipPanel orderFrontRegardless];
 }
 
-// The screen with the menu bar is the first one. Centred below the notch (safeAreaInsets) or the menu bar.
+- (void)screenParametersChanged:(NSNotification *)notification { [self place]; }
+
+- (void)savePosition {
+    NSRect frame = _panel.frame;
+    [NSUserDefaults.standardUserDefaults setObject:@{@"x": @(NSMidX(frame)), @"y": @(NSMaxY(frame))}
+                                         forKey:ClockPositionKey];
+    [self place];
+}
+
+- (void)resetPosition {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:ClockPositionKey];
+    [self place];
+}
+
+// Use the saved position if it is still on a screen. Otherwise, centre the clock below the first screen's notch or menu bar.
 - (void)place {
-    NSScreen *screen = NSScreen.screens.firstObject;
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    NSScreen *screen = screens.firstObject;
     if (!screen) return;
-    NSRect frame = screen.frame;
-    CGFloat top = MIN(NSMaxY(screen.visibleFrame), NSMaxY(frame) - screen.safeAreaInsets.top);
-    NSSize size = _panel.frame.size;
-    [_panel setFrameOrigin:NSMakePoint(round(NSMidX(frame) - size.width / 2), top - GapBelowBar - size.height)];
+    NSRect frame = _panel.frame;
+    NSSize labelSize = _label.cell.cellSize;
+    if (_pill.isDragging) {
+        // Countdown ticks must keep the frame the user is dragging.
+        frame = DragFrame(frame, NSMakePoint(NSMidX(frame), NSMidY(frame)), screens);
+    } else {
+        NSSize size = NSMakeSize(ceil(labelSize.width) + 2 * PillPadding, PillHeight);
+        CGFloat top = NSMaxY(screen.frame) - MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness);
+        NSPoint position = NSMakePoint(NSMidX(screen.frame), top);
+        NSDictionary *stored = [NSUserDefaults.standardUserDefaults dictionaryForKey:ClockPositionKey];
+        NSNumber *x = stored[@"x"], *y = stored[@"y"];
+        if ([x isKindOfClass:NSNumber.class] && [y isKindOfClass:NSNumber.class]) {
+            NSPoint saved = NSMakePoint(x.doubleValue, y.doubleValue);
+            for (NSScreen *candidate in screens) {
+                if (!ContainsClockPosition(candidate.frame, saved, size)) continue;
+                screen = candidate;
+                position = saved;
+                break;
+            }
+        }
+        frame = NSMakeRect(position.x - size.width / 2, position.y - size.height, size.width, size.height);
+        frame = FrameOnScreen(frame, screen.frame);
+    }
+    if (!NSEqualRects(frame, _panel.frame)) [_panel setFrame:frame display:YES];
+    CGFloat height = ceil(labelSize.height);
+    _label.frame = NSMakeRect(PillPadding, round((NSHeight(frame) - height) / 2),
+                              MAX(0, NSWidth(frame) - 2 * PillPadding), height);
+    [self hover:[self mouseIsOverPill]];
 }
 
 @end
