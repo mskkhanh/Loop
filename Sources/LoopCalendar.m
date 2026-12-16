@@ -10,6 +10,11 @@ enum {
 static const NSCalendarUnit DateUnits = NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay;
 static const CGFloat PopoverWidth = 270, PopoverPadding = 12, RowHeight = 26;
 static const NSUInteger VisibleEvents = 6;
+// The letters under a day: S from MorningHour, C from AfternoonHour, T from EveningHour until morning.
+static const NSInteger MorningHour = 5, AfternoonHour = 12, EveningHour = 18;
+static const NSUInteger PeriodLetters = 5;
+// Time the pointer may spend between a day and its list before a hovered list closes.
+static const NSTimeInterval HoverCloseDelay = 0.15;
 
 static NSCalendar *Calendar(void) {
     NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierISO8601];
@@ -28,10 +33,28 @@ static NSDate *FirstWeekOfMonth(NSCalendar *calendar, NSDate *date) {
     return firstWeek;
 }
 
+// "S S C" for a day's events in time order.
+static NSString *PeriodMarks(NSArray<NSString *> *times) {
+    NSMutableArray<NSString *> *letters = [NSMutableArray array];
+    for (NSString *time in [times sortedArrayUsingSelector:@selector(compare:)]) {
+        NSInteger hour = time.integerValue;
+        [letters addObject:hour >= MorningHour && hour < AfternoonHour ? @"S" :
+            hour >= AfternoonHour && hour < EveningHour ? @"C" : @"T"];
+    }
+    if (letters.count > PeriodLetters) {
+        [letters removeObjectsInRange:NSMakeRange(PeriodLetters - 1, letters.count - PeriodLetters + 1)];
+        [letters addObject:@"+"];
+    }
+    return [letters componentsJoinedByString:@" "];
+}
+
 @interface LoopCalendarButton : NSButton
 @end
 
 @implementation LoopCalendarButton
+// Mouse only, so showing a popover never moves the keyboard to a button.
+- (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)canBecomeKeyView { return NO; }
 - (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
 - (void)mouseEntered:(NSEvent *)event { self.contentTintColor = NSColor.labelColor; }
 - (void)mouseExited:(NSEvent *)event { self.contentTintColor = NSColor.tertiaryLabelColor; }
@@ -53,8 +76,9 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 
 @interface LoopWeekView : NSView
 @property (nonatomic, copy) NSString *selectedDay;
-@property (nonatomic, copy) NSSet<NSString *> *markedDays;
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *marks;
 @property (nonatomic, copy) void (^selectDay)(NSString *, NSRect);
+@property (nonatomic, copy) void (^hoverDay)(NSString *, NSRect);
 - (void)resetWeeks;
 - (BOOL)handleClickAtPoint:(NSPoint)point;
 @end
@@ -80,6 +104,9 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
         [self addSubview:next];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dayChanged:)
             name:NSCalendarDayChangedNotification object:nil];
+        [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingInVisibleRect | NSTrackingActiveAlways
+            owner:self userInfo:nil]];
     }
     return self;
 }
@@ -136,10 +163,9 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
             }
             NSDictionary *style = isToday ? current : (inMonth ? normal : adjacent);
             [@(day.day).stringValue drawInRect:NSMakeRect(x, y + 5, columnWidth, 15) withAttributes:style];
-            if ([self.markedDays containsObject:key]) {
-                [(isToday ? todayColor : NSColor.secondaryLabelColor) setFill];
-                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(midX - 1.5, y + 19, 3, 3)] fill];
-            }
+            [self.marks[key] drawInRect:NSMakeRect(x, y + 18, columnWidth, 10) withAttributes:
+                @{NSFontAttributeName: [NSFont systemFontOfSize:8 weight:NSFontWeightMedium], NSParagraphStyleAttributeName: center,
+                  NSForegroundColorAttributeName: isToday ? todayColor : NSColor.secondaryLabelColor}];
         }
     }
 }
@@ -208,17 +234,42 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
         [self showFirstWeek:_openingWeek];
         return YES;
     }
-    if (point.y < HeaderHeight + WeekdayHeight || point.y >= WeekGridBottom) return NO;
+    NSRect rect;
+    NSString *day = [self dayAtPoint:point rect:&rect];
+    if (!day) return NO;
+    self.selectDay(day, rect);
+    return YES;
+}
+
+// The day under a point, with the rectangle its popover points at.
+- (nullable NSString *)dayAtPoint:(NSPoint)point rect:(NSRect *)rect {
+    if (!NSPointInRect(point, self.visibleRect) || point.x < WeekColumnWidth ||
+        point.y < HeaderHeight + WeekdayHeight || point.y >= WeekGridBottom) return nil;
     CGFloat columnWidth = self.dayColumnWidth;
     NSInteger row = (NSInteger)((point.y - HeaderHeight - WeekdayHeight) / DayHeight);
     NSInteger column = (NSInteger)((point.x - WeekColumnWidth) / columnWidth);
     NSCalendar *calendar = Calendar();
     NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:row * 7 + column toDate:_firstWeek options:0];
-    NSRect rect = NSMakeRect(WeekColumnWidth + column * columnWidth, HeaderHeight + WeekdayHeight + row * DayHeight,
+    NSRect cell = NSMakeRect(WeekColumnWidth + column * columnWidth, HeaderHeight + WeekdayHeight + row * DayHeight,
                              columnWidth, DayHeight);
-    self.selectDay(DateKey([calendar components:DateUnits fromDate:date]), NSInsetRect(rect, MAX(0, (columnWidth - 24) / 2), 2));
-    return YES;
+    *rect = NSInsetRect(cell, MAX(0, (columnWidth - 24) / 2), 2);
+    return DateKey([calendar components:DateUnits fromDate:date]);
 }
+
+- (void)hoverAtPoint:(NSPoint)point {
+    NSRect rect;
+    NSString *day = [self dayAtPoint:point rect:&rect];
+    if (day) self.hoverDay(day, rect);
+}
+
+- (void)pointerMoved:(NSEvent *)event {
+    // Another window, such as the popover or the music list, may cover this part of the calendar.
+    if ([NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] != self.window.windowNumber) return;
+    [self hoverAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+}
+
+- (void)mouseEntered:(NSEvent *)event { [self pointerMoved:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self pointerMoved:event]; }
 @end
 
 @interface LoopEventList : NSView
@@ -230,10 +281,12 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 
 @interface LoopEventDetail : NSView
 @property (nonatomic, copy) void (^pointerMoved)(void);
+// NSPopover focuses its content when shown; a hovered list must leave the task field alone.
+@property (nonatomic) BOOL focusable;
 @end
 
 @implementation LoopEventDetail
-- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)acceptsFirstResponder { return self.focusable; }
 - (void)mouseEntered:(NSEvent *)event { self.pointerMoved(); }
 - (void)mouseMoved:(NSEvent *)event { self.pointerMoved(); }
 - (void)mouseExited:(NSEvent *)event { self.pointerMoved(); }
@@ -315,6 +368,11 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSTextField *_notesLabel;
     NSPoint _pointer;
     NSString *_editingID;
+    // A clicked popover stays; a hovered one follows the pointer.
+    BOOL _pinned;
+    NSRect _hoverCell;
+    NSTimer *_hoverTimer;
+    NSDate *_leftAt;
     NSArray<NSString *> *_submitted;
     void (^_send)(NSDictionary *);
 }
@@ -331,6 +389,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     _month.accessibilityLabel = @"Lịch";
     __weak LoopCalendar *weakSelf = self;
     _month.selectDay = ^(NSString *day, NSRect rect) { [weakSelf select:day relativeTo:rect]; };
+    _month.hoverDay = ^(NSString *day, NSRect rect) { [weakSelf hover:day relativeTo:rect]; };
     [self addArrangedSubview:_month];
     [NSLayoutConstraint activateConstraints:@[
         [_month.widthAnchor constraintEqualToAnchor:self.widthAnchor],
@@ -347,7 +406,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
     NSWindow *window = _detail.window;
-    return _popover.isShown || (window.isVisible && NSPointInRect(point, window.frame));
+    return (_popover.isShown && _pinned) || (window.isVisible && NSPointInRect(point, window.frame));
 }
 
 - (void)buildPopover {
@@ -368,7 +427,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         name:NSViewBoundsDidChangeNotification object:_list.contentView];
     _listHeight = [_list.heightAnchor constraintEqualToConstant:RowHeight];
     _listHeight.active = YES;
-    NSButton *add = [self inputButton:@"+ Thêm" width:60 action:@selector(newEvent:)];
+    NSButton *add = [self inputButton:@"+ Sự kiện mới" width:104 action:@selector(newEvent:)];
     _listPage = EventPage(@[_list, add]);
 
     _time = [self field:@"HH:mm"];
@@ -378,7 +437,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     _notes = [self field:@"Ghi chú"];
     _back = [self inputButton:@"‹" width:24 action:@selector(showList:)];
     _back.accessibilityLabel = @"Quay lại";
-    _save = [self inputButton:@"Thêm" width:52 action:@selector(saveEvent:)];
+    _save = [self inputButton:@"Lưu" width:52 action:@selector(saveEvent:)];
     _hint = LoopLabel(@"", LoopNoteSize, NSColor.secondaryLabelColor);
     _hint.hidden = YES;
     NSStackView *row = [NSStackView stackViewWithViews:@[_back, _time, [NSView new], _save]];
@@ -456,14 +515,53 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 }
 
 - (void)select:(NSString *)day relativeTo:(NSRect)rect {
-    if (!day.length || [_month.selectedDay isEqual:day]) {
+    // Clicking the day whose list is only hovered keeps it open; clicking it again closes it.
+    if (!day.length || (_pinned && [_month.selectedDay isEqual:day])) {
         [_popover close];
         return;
     }
+    _pinned = YES;
+    if ([_month.selectedDay isEqual:day] && _popover.isShown) {
+        [self pinPopover];
+        return;
+    }
+    [self showDay:day relativeTo:rect];
+}
+
+- (void)hover:(NSString *)day relativeTo:(NSRect)rect {
+    if (!_month.marks[day] || (_popover.isShown && (_pinned || [_month.selectedDay isEqual:day]))) return;
+    _pinned = NO;
+    CGFloat columnWidth = _month.dayColumnWidth;
+    _hoverCell = [_month.window convertRectToScreen:[_month convertRect:NSInsetRect(rect, -(columnWidth - NSWidth(rect)) / 2, -2)
+                                                              toView:nil]];
+    _leftAt = nil;
+    [self showDay:day relativeTo:rect];
+    if (_hoverTimer) return;
+    __weak LoopCalendar *weakSelf = self;
+    _hoverTimer = [NSTimer scheduledTimerWithTimeInterval:0.03 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf checkHover:NSEvent.mouseLocation];
+    }];
+}
+
+- (void)checkHover:(NSPoint)point {
+    if (_pinned) return;
+    if (NSPointInRect(point, _hoverCell) || NSPointInRect(point, _detail.window.frame)) {
+        _leftAt = nil;
+    } else if (!_leftAt) {
+        _leftAt = NSDate.date;
+    } else if (-_leftAt.timeIntervalSinceNow >= HoverCloseDelay) {
+        [_popover close];
+    }
+}
+
+- (void)showDay:(NSString *)day relativeTo:(NSRect)rect {
     if (!_popover) [self buildPopover];
     _month.selectedDay = day;
     _month.needsDisplay = YES;
-    if ([_month.markedDays containsObject:day]) {
+    // A transient popover would take clicks away from the window while it is only hovered.
+    _popover.behavior = _pinned ? NSPopoverBehaviorTransient : NSPopoverBehaviorApplicationDefined;
+    _detail.focusable = _pinned;
+    if (_month.marks[day]) {
         [self showList:nil];
         [_document scrollPoint:NSZeroPoint];
     } else {
@@ -472,7 +570,25 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         [self showForm:nil];
     }
     NSRectEdge edge = NSMidX(rect) < NSMidX(_month.bounds) ? NSMinXEdge : NSMaxXEdge;
+    BOOL shown = _popover.isShown;
     [_popover showRelativeToRect:rect ofView:_month preferredEdge:edge];
+    if (shown && _pinned) [self focusPopover];
+}
+
+- (void)pinPopover {
+    _pinned = YES;
+    _popover.behavior = NSPopoverBehaviorTransient;
+    _detail.focusable = YES;
+    [self focusPopover];
+}
+
+// The app is active and the window is key before a field starts editing, so typing reaches that field.
+- (void)focusPopover {
+    NSWindow *window = _detail.window;
+    window.initialFirstResponder = _form.hidden ? (NSView *)_detail : _title;
+    if (!NSApp.isActive) [NSApp activateIgnoringOtherApps:YES];
+    [window makeKeyWindow];
+    [window makeFirstResponder:window.initialFirstResponder];
 }
 
 - (void)fitPopover {
@@ -491,11 +607,8 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSWindow *window = _detail.window;
     window.level = MAX(window.level, _month.window.level + 1);
     window.acceptsMouseMovedEvents = YES;
-    window.initialFirstResponder = _form.hidden ? (NSView *)_detail : _title;
-    // The app is active and the window is key before a field starts editing, so typing reaches that field.
-    if (!NSApp.isActive) [NSApp activateIgnoringOtherApps:YES];
-    [window makeKeyWindow];
-    [window makeFirstResponder:window.initialFirstResponder];
+    // Hovering must not take the keyboard from the task field.
+    if (_pinned) [self focusPopover];
 
     if (_popoverMonitor) return;
     NSEventMask clicks = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
@@ -538,6 +651,9 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         if (event.type == NSEventTypeLeftMouseDown && event.window == parent &&
             [_month handleClickAtPoint:[_month convertPoint:event.locationInWindow fromView:nil]]) return nil;
         [_popover close];
+    } else if (!_pinned) {
+        // A click in a hovered list keeps it, so its buttons can be used.
+        [self pinPopover];
     }
     return event;
 }
@@ -548,6 +664,9 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 
 - (void)popoverWillClose:(NSNotification *)notification {
     [self stopMonitoringPopover];
+    [_hoverTimer invalidate];
+    _hoverTimer = nil;
+    _pinned = NO;
     _month.selectedDay = nil;
     _month.needsDisplay = YES;
     if (_submitted) _submitted = @[];
@@ -563,10 +682,17 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 - (void)refresh:(NSArray<NSDictionary *> *)events added:(NSNumber *)added message:(NSString *)message {
     if (![_events isEqual:events]) {
         _events = [events copy];
-        _month.markedDays = [NSSet setWithArray:[events valueForKey:@"date"]];
+        NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *times = [NSMutableDictionary dictionary];
+        for (NSDictionary *event in events) {
+            if (!times[event[@"date"]]) times[event[@"date"]] = [NSMutableArray array];
+            [times[event[@"date"]] addObject:event[@"time"]];
+        }
+        NSMutableDictionary<NSString *, NSString *> *marks = [NSMutableDictionary dictionary];
+        for (NSString *day in times) marks[day] = PeriodMarks(times[day]);
+        _month.marks = marks;
         _month.needsDisplay = YES;
         if (_popover.isShown) {
-            BOOL hasEvents = [_month.markedDays containsObject:_month.selectedDay];
+            BOOL hasEvents = _month.marks[_month.selectedDay] != nil;
             if (!_form.hidden) _back.hidden = !hasEvents;
             else if (!hasEvents) [_popover close];
             else if ([self rebuildList]) [self fitPopover];
@@ -720,13 +846,12 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 
 - (void)showForm:(NSDictionary *)event {
     [self clearHover];
-    _back.hidden = ![_month.markedDays containsObject:_month.selectedDay];
+    _back.hidden = !_month.marks[_month.selectedDay];
     _editingID = event[@"id"];
     NSInteger hour = [Calendar() component:NSCalendarUnitHour fromDate:NSDate.date];
     _time.stringValue = event[@"time"] ?: [NSString stringWithFormat:@"%02ld:00", (long)((hour + 1) % 24)];
     _title.stringValue = event[@"title"] ?: @"";
     _notes.stringValue = event[@"notes"] ?: @"";
-    _save.title = event ? @"Lưu" : @"Thêm";
     _save.enabled = !_submitted;
     _hint.hidden = YES;
     _form.hidden = NO;

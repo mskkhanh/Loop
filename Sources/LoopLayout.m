@@ -1,4 +1,5 @@
 #import "LoopLayout.h"
+#import <objc/runtime.h>
 
 #import "LoopFocusFormat.h"
 
@@ -53,7 +54,27 @@ const CGFloat LoopLabelSize = 12, LoopNoteSize = 11, LoopSettingsRowHeight = 24;
 - (NSRect)textRect:(NSRect)rect;
 @end
 
+@interface LoopTaskField (Editing)
+- (void)setEditing:(BOOL)editing;
+@end
+
 @implementation LoopTaskCell
+
+// One TextKit 1 editor for all these fields in a window. With the shared TextKit 2 editor a second caret
+// could stay behind while a Vietnamese input tool (OpenKey) replaced characters as they were typed.
+- (NSTextView *)fieldEditorForView:(NSView *)view {
+    static const char key;
+    NSWindow *window = view.window;
+    if (!window) return nil;
+    NSTextView *editor = objc_getAssociatedObject(window, &key);
+    if (!editor) {
+        editor = [[NSTextView alloc] initUsingTextLayoutManager:NO];
+        editor.fieldEditor = YES;
+        objc_setAssociatedObject(window, &key, editor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return editor;
+}
+
 - (NSRect)textRect:(NSRect)rect {
     // AppKit adds 2 points of horizontal text padding inside a borderless cell.
     rect = NSInsetRect(rect, 8 - 2, 0);
@@ -73,17 +94,25 @@ const CGFloat LoopLabelSize = 12, LoopNoteSize = 11, LoopSettingsRowHeight = 24;
 - (void)selectWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate
                   start:(NSInteger)start length:(NSInteger)length {
     [super selectWithFrame:[self textRect:rect] inView:view editor:editor delegate:delegate start:start length:length];
+    [(LoopTaskField *)self.controlView setEditing:YES];
 }
 
 - (void)editWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate event:(NSEvent *)event {
     [super editWithFrame:[self textRect:rect] inView:view editor:editor delegate:delegate event:event];
+    [(LoopTaskField *)self.controlView setEditing:YES];
+}
+
+- (void)endEditing:(NSText *)editor {
+    [super endEditing:editor];
+    [(LoopTaskField *)self.controlView setEditing:NO];
 }
 @end
 
-// The cell's own placeholder stays on screen under text that an input method has not committed yet
-// (Vietnamese Telex, VNI), so the field draws it as a label and hides it as soon as the editor holds anything.
+// The hint is a label of the field's own, and it is gone for as long as the field is being edited: text that
+// an input method or OpenKey puts in does not always report itself, so the hint never waits for it.
 @implementation LoopTaskField {
     NSTextField *_prompt;
+    BOOL _editing;
 }
 
 + (Class)cellClass { return LoopTaskCell.class; }
@@ -105,8 +134,6 @@ const CGFloat LoopLabelSize = 12, LoopNoteSize = 11, LoopSettingsRowHeight = 24;
         _prompt.lineBreakMode = NSLineBreakByTruncatingTail;
         [_prompt setAccessibilityElement:NO];
         [self addSubview:_prompt];
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storageChanged:)
-            name:NSTextStorageDidProcessEditingNotification object:nil];
     }
     return self;
 }
@@ -134,16 +161,14 @@ static NSTextView *EditorInside(NSView *view) {
 }
 
 - (void)updatePrompt {
-    _prompt.hidden = self.typedText.length > 0;
+    _prompt.hidden = _editing || self.stringValue.length > 0;
 }
 
-// Watch the text itself: text put in without the usual change notification still hides the hint.
-- (void)storageChanged:(NSNotification *)notification {
-    // TextKit 2 editors have no layout manager, so compare the storage with the editor's own.
-    NSText *editor = self.currentEditor ?: EditorInside(self);
-    if ([editor isKindOfClass:NSTextView.class] && ((NSTextView *)editor).textStorage == notification.object) {
-        [self updatePrompt];
-    }
+- (void)setEditing:(BOOL)editing {
+    _editing = editing;
+    // Reading stringValue while editing would commit a half-typed syllable.
+    if (editing) _prompt.hidden = YES;
+    else [self updatePrompt];
 }
 
 - (void)setStringValue:(NSString *)value {
@@ -158,7 +183,7 @@ static NSTextView *EditorInside(NSView *view) {
 
 - (BOOL)abortEditing {
     BOOL aborted = [super abortEditing];
-    [self updatePrompt];
+    [self setEditing:NO];
     return aborted;
 }
 
