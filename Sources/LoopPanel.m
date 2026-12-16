@@ -5,7 +5,7 @@
 #import "LoopChannel.h"
 #import "LoopFocusWindow.h"
 
-static const CGFloat PanelWidth = 318, MinPanelWidth = 148, MusicGap = 4;
+static const CGFloat PanelWidth = 318, MusicGap = 4;
 static const CGFloat RowHeight = 32, PanelPadding = 4, MessageHeight = 28;
 static NSPasteboardType const TrackDragType = @"com.mskkhanh.Loop.playlist-track";
 
@@ -438,7 +438,8 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"Loop";
-    self.window.level = self.focusWindow.window.level;
+    // The track list lies over the Pomodoro window.
+    self.window.level = self.focusWindow.window.level + 1;
     // The panel is solid black. Clear the window only beyond the rounded corners.
     self.window.opaque = NO;
     self.window.backgroundColor = NSColor.clearColor;
@@ -517,22 +518,16 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     }
 }
 
+// Beside the music button, bottoms aligned, so the pointer has only a few points to travel.
 - (void)placeMusic {
-    NSWindow *focus = self.focusWindow.window;
-    NSScreen *screen = focus.screen ?: NSScreen.mainScreen;
+    NSScreen *screen = self.focusWindow.window.screen ?: NSScreen.mainScreen;
     if (!screen) return;
-    NSRect bounds = screen.visibleFrame;
-    NSRect anchor = focus.frame;
-    CGFloat left = NSMinX(anchor) - MusicGap, right = NSMaxX(anchor) + MusicGap;
-    BOOL showLeft = left - NSMinX(bounds) >= PanelWidth;
-    CGFloat room = showLeft ? left - NSMinX(bounds) : NSMaxX(bounds) - right;
-    CGFloat width = MIN(NSWidth(bounds), MIN(PanelWidth, MAX(MinPanelWidth, room)));
-    CGFloat x = showLeft ? left - width : MIN(right, NSMaxX(bounds) - width);
-    CGFloat bottom = NSMinY(bounds);
-    CGFloat minimumHeight = MIN(self.musicHeight, 2 * (RowHeight + PanelPadding) + self.controller.messageHeight.constant);
-    CGFloat top = MIN(NSMaxY(bounds), MAX(NSMaxY(anchor), bottom + minimumHeight));
-    CGFloat height = MIN(self.musicHeight, top - bottom);
-    NSRect frame = NSMakeRect(MAX(NSMinX(bounds), x), top - height, width, height);
+    NSRect bounds = screen.visibleFrame, button = self.focusWindow.musicButtonRect;
+    CGFloat width = MIN(PanelWidth, NSWidth(bounds)), height = MIN(self.musicHeight, NSHeight(bounds));
+    CGFloat x = NSMinX(button) - MusicGap - width;
+    if (x < NSMinX(bounds)) x = MIN(NSMaxX(button) + MusicGap, NSMaxX(bounds) - width);
+    CGFloat y = MAX(NSMinY(bounds), MIN(NSMinY(button), NSMaxY(bounds) - height));
+    NSRect frame = NSMakeRect(x, y, width, height);
     if (!NSEqualRects(frame, self.window.frame)) [self.window setFrame:frame display:YES];
 }
 
@@ -570,7 +565,9 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     if (!self.window.isVisible || [self musicIsBusy]) return;
     NSPoint point = event.locationInWindow;
     if (event.window) point = [event.window convertPointToScreen:point];
-    if (![self containsPointer:point] && !LoopScreenshotInProgress()) [self dismissMusic];
+    // The list covers part of the Pomodoro window, so a click elsewhere there closes it too.
+    if (NSPointInRect(point, self.window.frame) || NSPointInRect(point, self.focusWindow.musicButtonRect)) return;
+    if (!LoopScreenshotInProgress()) [self dismissMusic];
 }
 
 - (void)showFocusWindow:(NSDictionary *)state {

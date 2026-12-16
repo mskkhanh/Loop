@@ -421,6 +421,11 @@ static NSString *FormatCompact(double seconds) {
     return right > left && top > bottom && NSPointInRect(point, NSMakeRect(left, bottom, right - left, top - bottom));
 }
 
+- (NSRect)musicButtonRect {
+    [self.window.contentView layoutSubtreeIfNeeded];
+    return [self.window convertRectToScreen:[self.musicButton convertRect:self.musicButton.bounds toView:nil]];
+}
+
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
     return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenu || self.editingMinutes ||
         LoopActiveFieldEditor(self.window) || [self.calendar preventsPointerCloseAtPoint:point];

@@ -20,6 +20,8 @@ typedef NS_ENUM(NSInteger, LoopFocusTab) {
 - (void)showCaptureShortcut:(NSString *)shortcut;
 - (void)hide;
 - (BOOL)containsPointer:(NSPoint)point;
+// The music button on screen. The track list opens beside it.
+- (NSRect)musicButtonRect;
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point;
 - (void)showTab:(LoopFocusTab)tab atAnchor:(NSRect)anchor;
 @end
