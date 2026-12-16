@@ -3,8 +3,8 @@
 #import "LoopLayout.h"
 
 enum {
-    HeaderHeight = 24, WeekdayHeight = 16, DayHeight = 27, WeekColumnWidth = 48, WeekRows = 6,
-    WeekGridBottom = HeaderHeight + WeekdayHeight + WeekRows * DayHeight,
+    HeaderHeight = 18, DayHeight = 27, WeekColumnWidth = 48, WeekRows = 6,
+    WeekGridBottom = HeaderHeight + WeekRows * DayHeight,
 };
 static const NSCalendarUnit DateUnits = NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay;
 static const CGFloat PopoverWidth = 270, PopoverPadding = 12, RowHeight = 26;
@@ -93,6 +93,7 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
     self = [super initWithFrame:frame];
     if (self) {
         _firstWeek = _openingWeek = FirstWeekOfMonth(Calendar(), NSDate.date);
+        [self addToolTipRect:NSMakeRect(0, 0, WeekColumnWidth, HeaderHeight) owner:@"Về tháng này" userData:NULL];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dayChanged:)
             name:NSCalendarDayChangedNotification object:nil];
         [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
@@ -104,6 +105,7 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 
 - (void)dayChanged:(NSNotification *)notification { self.needsDisplay = YES; }
 - (BOOL)isFlipped { return YES; }
+- (void)resetCursorRects { [self addCursorRect:NSMakeRect(0, 0, WeekColumnWidth, HeaderHeight) cursor:NSCursor.pointingHandCursor]; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 
@@ -128,17 +130,19 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
                             NSForegroundColorAttributeName: NSColor.secondaryLabelColor, NSParagraphStyleAttributeName: center};
     NSMutableDictionary *weekNumber = [muted mutableCopy];
     weekNumber[NSForegroundColorAttributeName] = NSColor.tertiaryLabelColor;
-    CGFloat width = NSWidth(self.bounds), columnWidth = self.dayColumnWidth;
-    NSString *heading = [NSString stringWithFormat:@"Tháng %ld %ld", (long)month.month, (long)month.year];
-    [heading drawInRect:NSMakeRect(0, 4, width, HeaderHeight - 4) withAttributes:normal];
-    [@"Tuần" drawInRect:NSMakeRect(0, HeaderHeight, WeekColumnWidth, WeekdayHeight) withAttributes:muted];
+    CGFloat columnWidth = self.dayColumnWidth;
+    // The month shown, in place of a title row. A click on it goes back to this month.
+    NSMutableDictionary *monthStyle = [muted mutableCopy];
+    monthStyle[NSForegroundColorAttributeName] = NSColor.labelColor;
+    [[NSString stringWithFormat:@"%02ld/%02ld", (long)month.month, (long)(month.year % 100)]
+        drawInRect:NSMakeRect(0, 2, WeekColumnWidth, HeaderHeight - 2) withAttributes:monthStyle];
     NSArray<NSString *> *weekdays = @[@"T2", @"T3", @"T4", @"T5", @"T6", @"T7", @"CN"];
     for (NSInteger column = 0; column < 7; column++) {
         CGFloat x = WeekColumnWidth + column * columnWidth;
-        [weekdays[column] drawInRect:NSMakeRect(x, HeaderHeight, columnWidth, WeekdayHeight) withAttributes:muted];
+        [weekdays[column] drawInRect:NSMakeRect(x, 2, columnWidth, HeaderHeight - 2) withAttributes:muted];
     }
     for (NSInteger row = 0; row < WeekRows; row++) {
-        CGFloat y = HeaderHeight + WeekdayHeight + row * DayHeight;
+        CGFloat y = HeaderHeight + row * DayHeight;
         NSDate *monday = [calendar dateByAddingUnit:NSCalendarUnitDay value:row * 7 toDate:_firstWeek options:0];
         NSInteger week = [calendar component:NSCalendarUnitWeekOfYear fromDate:monday];
         [@(week).stringValue drawInRect:NSMakeRect(0, y + 6, WeekColumnWidth, 15) withAttributes:weekNumber];
@@ -227,7 +231,7 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
         self.selectDay(day, rect, addEvent);
         return YES;
     }
-    if (!addEvent && point.x >= WeekColumnWidth && point.y < HeaderHeight) {
+    if (!addEvent && point.x < WeekColumnWidth && point.y < HeaderHeight) {
         [self showFirstWeek:_openingWeek];
         return YES;
     }
@@ -237,13 +241,13 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 // The day under a point, with the rectangle its popover points at.
 - (nullable NSString *)dayAtPoint:(NSPoint)point rect:(NSRect *)rect {
     if (!NSPointInRect(point, self.visibleRect) || point.x < WeekColumnWidth ||
-        point.y < HeaderHeight + WeekdayHeight || point.y >= WeekGridBottom) return nil;
+        point.y < HeaderHeight || point.y >= WeekGridBottom) return nil;
     CGFloat columnWidth = self.dayColumnWidth;
-    NSInteger row = (NSInteger)((point.y - HeaderHeight - WeekdayHeight) / DayHeight);
+    NSInteger row = (NSInteger)((point.y - HeaderHeight) / DayHeight);
     NSInteger column = (NSInteger)((point.x - WeekColumnWidth) / columnWidth);
     NSCalendar *calendar = Calendar();
     NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:row * 7 + column toDate:_firstWeek options:0];
-    NSRect cell = NSMakeRect(WeekColumnWidth + column * columnWidth, HeaderHeight + WeekdayHeight + row * DayHeight,
+    NSRect cell = NSMakeRect(WeekColumnWidth + column * columnWidth, HeaderHeight + row * DayHeight,
                              columnWidth, DayHeight);
     *rect = NSInsetRect(cell, MAX(0, (columnWidth - 24) / 2), 2);
     return DateKey([calendar components:DateUnits fromDate:date]);
