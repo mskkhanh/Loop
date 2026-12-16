@@ -5,6 +5,7 @@
 
 static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60, MaxBlockedApps = 8;
 static const CGFloat FocusWidth = 360, PillGap = 6, HorizontalPadding = 16, VerticalPadding = 10;
+static const CGFloat FooterHeight = 18, FooterGap = 8, MinuteBadgeX = 11;
 
 // The times can be typed. These are the values in each drop-down list.
 static NSArray<NSNumber *> *WorkPresets(void) { return @[@5, @10, @15, @20, @25, @30, @45, @60, @90, @120]; }
@@ -17,16 +18,106 @@ static NSButton *FlatButton(NSButton *button) {
     return button;
 }
 
-static NSButton *SymbolButton(NSString *symbol, NSString *label, CGFloat size, id target, SEL action) {
+static NSImage *SymbolImage(NSString *symbol, NSString *label, CGFloat size) {
     NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:size
         weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
     NSImage *image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
         imageWithSymbolConfiguration:configuration];
     image.template = YES;
-    NSButton *button = FlatButton([NSButton buttonWithImage:image target:target action:action]);
+    return image;
+}
+
+static NSButton *SymbolButton(NSString *symbol, NSString *label, CGFloat size, id target, SEL action) {
+    NSButton *button = FlatButton([NSButton buttonWithImage:SymbolImage(symbol, label, size) target:target action:action]);
     button.toolTip = button.accessibilityLabel = label;
     return button;
 }
+
+static NSFont *MinuteBadgeFont(void) {
+    return [NSFont monospacedDigitSystemFontOfSize:7.5 weight:NSFontWeightRegular];
+}
+
+// A button whose frame is its visible box, so it lines up with the app chips.
+@interface LoopChipButton : NSButton
+@end
+
+@implementation LoopChipButton
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
+@end
+
+@interface LoopFocusIconButton : NSButton
+@property (nonatomic, copy) NSString *badge;
+@property (nonatomic) BOOL selected;
+- (instancetype)initWithSymbol:(NSString *)symbol label:(NSString *)label maxMinutes:(NSInteger)maximum
+                         target:(id)target action:(SEL)action;
+@end
+
+@implementation LoopFocusIconButton {
+    NSImageView *_glyph;
+    BOOL _bright;
+}
+
+- (instancetype)initWithSymbol:(NSString *)symbol label:(NSString *)label maxMinutes:(NSInteger)maximum
+                         target:(id)target action:(SEL)action {
+    CGFloat width = 20;
+    if (maximum) {
+        CGFloat badgeWidth = [@(maximum).stringValue sizeWithAttributes:@{NSFontAttributeName: MinuteBadgeFont()}].width;
+        width = MAX(width, MinuteBadgeX + ceil(badgeWidth) + 1);
+    }
+    self = [super initWithFrame:NSMakeRect(0, 0, width, FooterHeight)];
+    if (!self) return nil;
+    FlatButton(self);
+    self.title = @"";
+    self.target = target;
+    self.action = action;
+    self.toolTip = self.accessibilityLabel = label;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+    _glyph = [NSImageView imageViewWithImage:SymbolImage(symbol, label, 11)];
+    _glyph.frame = NSMakeRect(maximum ? 0 : (width - 13) / 2, maximum ? 4 : 2.5, 13, 13);
+    _glyph.imageScaling = NSImageScaleProportionallyDown;
+    _glyph.contentTintColor = NSColor.tertiaryLabelColor;
+    [_glyph setAccessibilityElement:NO];
+    [self addSubview:_glyph];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveAlways
+        owner:self userInfo:nil]];
+    [self.widthAnchor constraintEqualToConstant:width].active = YES;
+    [self.heightAnchor constraintEqualToConstant:FooterHeight].active = YES;
+    return self;
+}
+
+- (BOOL)isFlipped { return YES; }
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
+- (NSView *)hitTest:(NSPoint)point { return [super hitTest:point] ? self : nil; }
+
+- (void)setBadge:(NSString *)badge {
+    _badge = [badge copy];
+    self.needsDisplay = YES;
+}
+
+- (void)setSelected:(BOOL)selected {
+    _selected = selected;
+    [self updateTint];
+}
+
+- (void)updateTint {
+    NSPoint pointer = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    _bright = self.selected || (self.window && NSPointInRect(pointer, self.visibleRect));
+    _glyph.contentTintColor = _bright ? NSColor.labelColor : NSColor.tertiaryLabelColor;
+    self.needsDisplay = YES;
+}
+
+- (void)mouseEntered:(NSEvent *)event { [self updateTint]; }
+- (void)mouseExited:(NSEvent *)event { [self updateTint]; }
+
+- (void)drawRect:(NSRect)dirtyRect {
+    [super drawRect:dirtyRect];
+    [self.badge drawAtPoint:NSMakePoint(MinuteBadgeX, 0)
+        withAttributes:@{NSFontAttributeName: MinuteBadgeFont(),
+            NSForegroundColorAttributeName: _bright ? NSColor.labelColor : NSColor.secondaryLabelColor}];
+}
+
+@end
 
 // A time as hh:mm, like 05:19 or 123:45.
 static NSString *FormatCompact(double seconds) {
@@ -91,12 +182,12 @@ static NSString *FormatCompact(double seconds) {
 - (BOOL)acceptsFirstResponder { return YES; }
 @end
 
-// Esc and ⌘W close the window, which has no close button.
+// Esc returns from settings. ⌘W always closes the window, which has no close button.
 @interface LoopFocusFrame : NSWindow
 @end
 
 @implementation LoopFocusFrame
-- (void)cancelOperation:(id)sender { [self close]; }
+- (void)cancelOperation:(id)sender { [self.windowController cancelOperation:sender]; }
 
 // Esc with nothing text-like focused (the window itself or a tab icon) never reaches cancelOperation:, so it comes here.
 - (void)keyDown:(NSEvent *)event {
@@ -122,15 +213,16 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) LoopCalendar *calendar;
 @property (nonatomic) NSRect anchor;
 @property (nonatomic) BOOL abovePill;
+@property (nonatomic) CGFloat minimumPageHeight;
 @property (nonatomic, strong) NSTextField *taskField;
-@property (nonatomic, copy) NSArray<NSButton *> *pageButtons;
 @property (nonatomic, copy) NSArray<NSButton *> *settingsTabs;
 @property (nonatomic, strong) NSStackView *timerPanel;
 @property (nonatomic, strong) NSStackView *settingsPanel;
 @property (nonatomic, strong) NSStackView *generalPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
-@property (nonatomic, strong) NSButton *workButton;
-@property (nonatomic, strong) NSButton *breakButton;
+@property (nonatomic, strong) LoopFocusIconButton *workButton;
+@property (nonatomic, strong) LoopFocusIconButton *breakButton;
+@property (nonatomic, strong) LoopFocusIconButton *settingsButton;
 @property (nonatomic) NSInteger workMinutes;
 @property (nonatomic) NSInteger breakMinutes;
 @property (nonatomic) BOOL minutesMenuOpen;
@@ -189,23 +281,20 @@ static NSString *FormatCompact(double seconds) {
     // Only Enter runs the action, not leaving the field (Tab or a click elsewhere).
     ((NSTextFieldCell *)_taskField.cell).sendsActionOnEndEditing = NO;
 
-    NSButton *timer = SymbolButton(@"timer", @"Pomodoro", 15, self, @selector(tabClicked:));
-    NSButton *settings = SymbolButton(@"gearshape", @"Cài đặt", 15, self, @selector(tabClicked:));
-    timer.tag = LoopFocusTabTimer;
-    settings.tag = LoopFocusTabGeneral;
-    _pageButtons = @[timer, settings];
-    for (NSButton *button in _pageButtons) {
-        [button.widthAnchor constraintEqualToConstant:34].active = YES;
-        [button.heightAnchor constraintEqualToConstant:26].active = YES;
-    }
-    NSStackView *iconRow = [NSStackView stackViewWithViews:_pageButtons];
-    iconRow.spacing = 6;
-    // An empty spacer takes the width on the left, which pushes the icons to the right edge.
-    NSView *spacer = [NSView new];
-    [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    [iconRow setContentHuggingPriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *tabsRow = [NSStackView stackViewWithViews:@[spacer, iconRow]];
-    tabsRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    _workButton = [[LoopFocusIconButton alloc] initWithSymbol:@"scope" label:@"Tập trung"
+        maxMinutes:MaxWorkMinutes target:self action:@selector(showMinutePresets:)];
+    _breakButton = [[LoopFocusIconButton alloc] initWithSymbol:@"cup.and.saucer" label:@"Nghỉ"
+        maxMinutes:MaxBreakMinutes target:self action:@selector(showMinutePresets:)];
+    _workButton.tag = YES;
+    _breakButton.tag = NO;
+    _settingsButton = [[LoopFocusIconButton alloc] initWithSymbol:@"gearshape" label:@"Cài đặt"
+        maxMinutes:0 target:self action:@selector(toggleSettings)];
+    NSStackView *footer = [NSStackView stackViewWithViews:@[_workButton, _breakButton, _settingsButton]];
+    footer.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    footer.alignment = NSLayoutAttributeCenterY;
+    footer.distribution = NSStackViewDistributionFill;
+    footer.spacing = 3;
+    footer.translatesAutoresizingMaskIntoConstraints = NO;
 
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
@@ -216,33 +305,50 @@ static NSString *FormatCompact(double seconds) {
     _settingsPanel = [self buildSettings];
     _calendar = [[LoopCalendar alloc] initWithSend:send];
     __weak LoopFocusWindow *weakSelf = self;
-    _calendar.heightChanged = ^{ [weakSelf fit]; };
-    _timerPanel = LoopPlainGroup(@[[self buildTaskInput], _calendar]);
+    _calendar.heightChanged = ^{
+        weakSelf.minimumPageHeight = 0;
+        [weakSelf fit];
+    };
+    LoopStyleInput(_taskField);
+    [_taskField.heightAnchor constraintEqualToConstant:30].active = YES;
+    _timerPanel = [NSStackView stackViewWithViews:@[_taskField, _calendar]];
+    _timerPanel.orientation = NSUserInterfaceLayoutOrientationVertical;
+    _timerPanel.alignment = NSLayoutAttributeLeading;
     _timerPanel.spacing = 8;
-    _content = [NSStackView stackViewWithViews:@[tabsRow, _timerPanel, _settingsPanel, _message]];
+    _content = [NSStackView stackViewWithViews:@[_timerPanel, _settingsPanel, _message]];
     _content.orientation = NSUserInterfaceLayoutOrientationVertical;
     _content.alignment = NSLayoutAttributeLeading;
     _content.spacing = 8;
     _content.translatesAutoresizingMaskIntoConstraints = NO;
     _scroll = [[NSScrollView alloc] initWithFrame:window.contentView.bounds];
-    _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _scroll.translatesAutoresizingMaskIntoConstraints = NO;
     _scroll.drawsBackground = NO;
     // Use the full content bounds, including the space behind the hidden title bar.
     _scroll.automaticallyAdjustsContentInsets = NO;
     _scroll.contentInsets = NSEdgeInsetsZero;
     _scroll.scrollerStyle = NSScrollerStyleOverlay;
     _scroll.autohidesScrollers = YES;
-    [window.contentView addSubview:_scroll];
+    NSView *surface = window.contentView;
+    [surface addSubview:_scroll];
+    [surface addSubview:footer];
     LoopFocusContent *document = [[LoopFocusContent alloc] initWithFrame:_scroll.bounds];
     _scroll.documentView = document;
     [document addSubview:_content];
     [NSLayoutConstraint activateConstraints:@[
+        [footer.heightAnchor constraintEqualToConstant:FooterHeight],
+        [footer.rightAnchor constraintEqualToAnchor:surface.rightAnchor constant:-HorizontalPadding],
+        [footer.bottomAnchor constraintEqualToAnchor:surface.bottomAnchor constant:-VerticalPadding],
+        [_scroll.topAnchor constraintEqualToAnchor:surface.topAnchor],
+        [_scroll.leadingAnchor constraintEqualToAnchor:surface.leadingAnchor],
+        [_scroll.trailingAnchor constraintEqualToAnchor:surface.trailingAnchor],
+        [_scroll.bottomAnchor constraintEqualToAnchor:footer.topAnchor constant:-FooterGap],
         [_content.topAnchor constraintEqualToAnchor:document.topAnchor constant:VerticalPadding],
         [_content.leadingAnchor constraintEqualToAnchor:document.leadingAnchor constant:HorizontalPadding],
         [_content.trailingAnchor constraintEqualToAnchor:document.trailingAnchor constant:-HorizontalPadding],
         [_timerPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_taskField.widthAnchor constraintEqualToAnchor:_timerPanel.widthAnchor],
+        [_calendar.widthAnchor constraintEqualToAnchor:_timerPanel.widthAnchor],
         [_settingsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
-        [tabsRow.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_message.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
     ]];
 
@@ -268,31 +374,6 @@ static NSString *FormatCompact(double seconds) {
 }
 
 #pragma mark Layout
-
-- (NSStackView *)buildTaskInput {
-    _workButton = SymbolButton(@"scope", @"Tập trung", 13, self, @selector(showMinutePresets:));
-    _breakButton = SymbolButton(@"cup.and.saucer", @"Nghỉ", 13, self, @selector(showMinutePresets:));
-    _workButton.tag = YES;
-    _breakButton.tag = NO;   // the default tag is not 0
-    for (NSButton *button in @[_workButton, _breakButton]) {
-        button.imagePosition = NSImageLeft;
-        button.contentTintColor = NSColor.secondaryLabelColor;
-    }
-    NSStackView *input = [NSStackView stackViewWithViews:@[_workButton, _breakButton, _taskField]];
-    input.spacing = 3;
-    input.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 0);
-    input.alignment = NSLayoutAttributeCenterY;
-    LoopStyleInput(input);
-    [NSLayoutConstraint activateConstraints:@[
-        [input.heightAnchor constraintEqualToConstant:30],
-        [_taskField.heightAnchor constraintEqualToAnchor:input.heightAnchor],
-        [_workButton.widthAnchor constraintEqualToConstant:45],
-        [_breakButton.widthAnchor constraintEqualToConstant:45],
-        [_workButton.heightAnchor constraintEqualToConstant:24],
-        [_breakButton.heightAnchor constraintEqualToConstant:24],
-    ]];
-    return input;
-}
 
 - (NSStackView *)settingsRow:(NSArray<NSView *> *)left right:(NSArray<NSView *> *)right {
     NSStackView *row = [NSStackView new];
@@ -325,10 +406,15 @@ static NSString *FormatCompact(double seconds) {
     stats.tag = LoopFocusTabStatistics;
     apps.tag = LoopFocusTabBlockApps;
     _settingsTabs = @[general, stats, apps];
-    _addAppButton = SymbolButton(@"plus", @"Thêm app cần chặn", 11, self, @selector(chooseApps));
+    _addAppButton = FlatButton([LoopChipButton buttonWithImage:SymbolImage(@"plus", @"Thêm app cần chặn", 11)
+        target:self action:@selector(chooseApps)]);
+    _addAppButton.toolTip = _addAppButton.accessibilityLabel = @"Thêm app cần chặn";
     _addAppButton.contentTintColor = NSColor.secondaryLabelColor;
-    [_addAppButton.widthAnchor constraintEqualToConstant:22].active = YES;
-    NSStackView *row = [NSStackView stackViewWithViews:[_settingsTabs arrayByAddingObject:_addAppButton]];
+    // The same size and look as an app chip. It follows the last one.
+    LoopStyleInput(_addAppButton);
+    [_addAppButton.widthAnchor constraintEqualToConstant:28].active = YES;
+    [_addAppButton.heightAnchor constraintEqualToConstant:24].active = YES;
+    NSStackView *row = [NSStackView stackViewWithViews:_settingsTabs];
     row.spacing = 9;
     row.alignment = NSLayoutAttributeCenterY;
     [row.heightAnchor constraintEqualToConstant:22].active = YES;
@@ -407,9 +493,10 @@ static NSString *FormatCompact(double seconds) {
     NSWindow *window = self.window;
     NSView *document = self.scroll.documentView;
     [document layoutSubtreeIfNeeded];
-    CGFloat contentHeight = ceil(self.content.fittingSize.height) + 2 * VerticalPadding;
+    CGFloat contentHeight = ceil(self.content.fittingSize.height) + VerticalPadding;
     CGFloat chrome = NSHeight(window.frame) - NSHeight(window.contentView.frame);
-    CGFloat height = contentHeight + chrome;
+    CGFloat fittedHeight = contentHeight + FooterGap + FooterHeight + VerticalPadding + chrome;
+    CGFloat height = MAX(fittedHeight, self.minimumPageHeight);
     NSRect frame = window.frame;
     NSScreen *screen = window.isVisible ? window.screen : nil;
     if (!screen) {
@@ -441,7 +528,7 @@ static NSString *FormatCompact(double seconds) {
         if (!window.isVisible) frame.origin.x = round(NSMidX(self.anchor) - FocusWidth / 2);
     }
     height = MIN(height, MAX(1, room));
-    self.scroll.hasVerticalScroller = height < contentHeight + chrome;
+    self.scroll.hasVerticalScroller = height < fittedHeight;
     frame = NSMakeRect(MIN(MAX(NSMinX(frame), NSMinX(bounds)), NSMaxX(bounds) - FocusWidth),
                        self.abovePill ? edge : edge - height, FocusWidth, height);
     if (!NSEqualRects(frame, window.frame)) [window setFrame:frame display:YES];
@@ -488,20 +575,23 @@ static NSString *FormatCompact(double seconds) {
         [self.appsHolder removeArrangedSubview:view];
         [view removeFromSuperview];
     }
-    self.addAppButton.enabled = apps.count < MaxBlockedApps;
+    [self.addAppButton removeFromSuperview];
     if (!apps.count) {
         NSTextField *empty = [NSTextField labelWithString:@"Chưa chặn app nào"];
         empty.font = [NSFont systemFontOfSize:12];
         empty.textColor = NSColor.secondaryLabelColor;
         [self.appsHolder addArrangedSubview:empty];
-        return;
     }
+    NSMutableArray<NSView *> *chips = [NSMutableArray array];
+    for (NSDictionary *app in apps) [chips addObject:[self appChip:app]];
+    self.addAppButton.enabled = apps.count < MaxBlockedApps;
+    if (self.addAppButton.enabled) [chips addObject:self.addAppButton];
+
     const CGFloat gap = 5, availableWidth = FocusWidth - 2 * HorizontalPadding;
     NSStackView *row = nil;
     CGFloat usedWidth = 0;
-    for (NSDictionary *app in apps) {
-        NSStackView *chip = [self appChip:app];
-        CGFloat width = ceil(chip.fittingSize.width);
+    for (NSView *chip in chips) {
+        CGFloat width = chip == self.addAppButton ? 28 : ceil(chip.fittingSize.width);
         if (!row || usedWidth + width > availableWidth) {
             row = [NSStackView new];
             row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
@@ -551,12 +641,10 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (void)showMinutes {
-    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular];
-    for (NSButton *button in @[self.workButton, self.breakButton]) {
+    for (LoopFocusIconButton *button in @[self.workButton, self.breakButton]) {
         NSInteger minutes = button.tag ? self.workMinutes : self.breakMinutes;
         NSString *name = button.tag ? @"Tập trung" : @"Nghỉ";
-        button.attributedTitle = [[NSAttributedString alloc] initWithString:@(minutes).stringValue
-            attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.secondaryLabelColor}];
+        button.badge = @(minutes).stringValue;
         button.toolTip = button.accessibilityLabel = [NSString stringWithFormat:@"%@ · %ld phút", name, (long)minutes];
     }
 }
@@ -583,16 +671,26 @@ static NSString *FormatCompact(double seconds) {
     [self showTab:sender.tag];
 }
 
+- (void)toggleSettings {
+    // Keep the gear under the pointer when switching to a shorter page.
+    self.minimumPageHeight = NSHeight(self.window.frame);
+    [self showTab:self.settingsPanel.hidden ? LoopFocusTabGeneral : LoopFocusTabTimer];
+}
+
+- (void)cancelOperation:(id)sender {
+    if (self.settingsPanel.hidden) [self.window close];
+    else [self toggleSettings];
+}
+
 - (void)showTab:(LoopFocusTab)tab {
     if (tab < LoopFocusTabTimer || tab > LoopFocusTabBlockApps) return;
     BOOL timer = tab == LoopFocusTabTimer;
     if (!timer && self.taskField.currentEditor) {
         [self.window makeFirstResponder:self.window.initialFirstResponder];
     }
-    for (NSButton *button in self.pageButtons) {
-        BOOL selected = (button.tag == LoopFocusTabTimer) == timer;
-        button.contentTintColor = selected ? NSColor.labelColor : NSColor.tertiaryLabelColor;
-    }
+    self.workButton.hidden = !timer;
+    self.breakButton.hidden = !timer;
+    self.settingsButton.selected = !timer;
     for (NSButton *button in self.settingsTabs) {
         NSColor *color = button.tag == tab ? NSColor.labelColor : NSColor.secondaryLabelColor;
         button.attributedTitle = [[NSAttributedString alloc] initWithString:button.title
@@ -604,9 +702,10 @@ static NSString *FormatCompact(double seconds) {
     self.statsPanel.hidden = tab != LoopFocusTabStatistics;
     self.appsHolder.hidden = tab != LoopFocusTabBlockApps;
     [self fit];
+    [self.scroll.documentView scrollPoint:NSZeroPoint];
 }
 
-- (void)showMinutePresets:(NSButton *)sender {
+- (void)showMinutePresets:(LoopFocusIconButton *)sender {
     BOOL work = sender.tag != 0;
     NSInteger current = work ? self.workMinutes : self.breakMinutes;
     NSArray<NSNumber *> *presets = work ? WorkPresets() : BreakPresets();
@@ -626,7 +725,9 @@ static NSString *FormatCompact(double seconds) {
 
     CGFloat bottom = sender.isFlipped ? NSMaxY(sender.bounds) : NSMinY(sender.bounds);
     self.minutesMenuOpen = YES;
+    sender.selected = YES;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(sender.bounds), bottom) inView:sender];
+    sender.selected = NO;
     self.minutesMenuOpen = NO;
 }
 
@@ -695,10 +796,10 @@ static NSString *FormatCompact(double seconds) {
     return YES;
 }
 
-// The preset menu handles Esc while tracking. Esc in an editor closes the window.
+// The preset menu handles Esc while tracking.
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
     if (!self.minutesMenuOpen && command == @selector(cancelOperation:)) {
-        [self.window close];
+        [self cancelOperation:nil];
         return YES;
     }
     return NO;

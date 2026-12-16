@@ -411,9 +411,9 @@ static NSString *WeekdayLabel(NSDate *date) {
     if (self.onEventDue) for (NSDictionary *event in due) self.onEventDue(event);
 }
 
-- (BOOL)addEvent:(NSDictionary *)request {
-    NSArray *events = self.events;
-    if (events.count >= 200) {
+- (BOOL)saveEvent:(NSDictionary *)request updating:(BOOL)updating {
+    NSMutableArray<NSDictionary *> *events = [self.events mutableCopy];
+    if (!updating && events.count >= 200) {
         _message = @"Chỉ lưu tối đa 200 sự kiện.";
         return NO;
     }
@@ -426,12 +426,32 @@ static NSString *WeekdayLabel(NSDate *date) {
     }
     if (![title isKindOfClass:NSString.class] || ![notes isKindOfClass:NSString.class]) return NO;
     title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (!title.length) return NO;
-    // A time that has already passed is only a note: it never raises an alert. The current minute still does.
-    BOOL past = date.timeIntervalSinceNow <= -60;
-    NSDictionary *event = @{@"id": NSUUID.UUID.UUIDString, @"date": day, @"time": time,
-                            @"title": LoopTruncate(title, 60), @"notes": LoopTruncate(notes, 200), @"fired": @(past)};
-    [_defaults setObject:[events arrayByAddingObject:event] forKey:EventsKey];
+    if (!title.length) {
+        _message = @"Nhập tên sự kiện.";
+        return NO;
+    }
+    NSString *identifier = updating ? request[@"id"] : NSUUID.UUID.UUIDString;
+    // Adding within the current minute still allows its reminder.
+    BOOL fired = date.timeIntervalSinceNow <= (updating ? 0 : -60);
+    NSUInteger index = NSNotFound;
+    if (updating) {
+        index = [events indexOfObjectPassingTest:^BOOL(NSDictionary *event, NSUInteger i, BOOL *stop) {
+            return [event[@"id"] isEqual:identifier];
+        }];
+        if (index == NSNotFound) {
+            _message = @"Không tìm thấy sự kiện.";
+            return NO;
+        }
+        NSDictionary *previous = events[index];
+        if ([previous[@"date"] isEqual:day] && [previous[@"time"] isEqual:time] && [previous[@"fired"] boolValue]) {
+            fired = YES;
+        }
+    }
+    NSDictionary *event = @{@"id": identifier, @"date": day, @"time": time,
+                            @"title": LoopTruncate(title, 60), @"notes": LoopTruncate(notes, 200), @"fired": @(fired)};
+    if (updating) events[index] = event;
+    else [events addObject:event];
+    [_defaults setObject:events forKey:EventsKey];
     return YES;
 }
 
@@ -481,8 +501,8 @@ static NSString *WeekdayLabel(NSDate *date) {
         NSNumber *task = request[@"task"], *clock = request[@"clock"];
         if ([task isKindOfClass:NSNumber.class]) [_defaults setBool:task.boolValue forKey:PillTaskKey];
         if ([clock isKindOfClass:NSNumber.class]) [_defaults setBool:clock.boolValue forKey:PillClockKey];
-    } else if ([command isEqual:@"focusEventAdd"]) {
-        _eventAdded = @([self addEvent:request]);
+    } else if ([command isEqual:@"focusEventAdd"] || [command isEqual:@"focusEventUpdate"]) {
+        _eventAdded = @([self saveEvent:request updating:[command isEqual:@"focusEventUpdate"]]);
         [self changed];
         _eventAdded = nil;
         return;
