@@ -166,6 +166,7 @@ static NSTextView *EditorInside(NSView *view) {
 
 - (void)setEditing:(BOOL)editing {
     _editing = editing;
+    LoopSetOutlineActive(self, editing);
     // Reading stringValue while editing would commit a half-typed syllable.
     if (editing) _prompt.hidden = YES;
     else [self updatePrompt];
@@ -220,6 +221,18 @@ void LoopStyleInput(NSView *view) {
     view.layer.backgroundColor = [NSColor colorWithWhite:LoopBackgroundWhite alpha:1].CGColor;
     view.layer.borderWidth = 0.5;
     view.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.08].CGColor;
+}
+
+void LoopSetOutlineActive(NSView *view, BOOL active) {
+    view.layer.borderColor = [NSColor colorWithWhite:1 alpha:active ? 0.35 : 0.2].CGColor;
+}
+
+void LoopStyleOutline(NSView *view) {
+    view.wantsLayer = YES;
+    view.layer.cornerRadius = LoopCornerRadius;
+    view.layer.backgroundColor = NSColor.clearColor.CGColor;
+    view.layer.borderWidth = 1;
+    LoopSetOutlineActive(view, NO);
 }
 
 NSTextView *LoopActiveFieldEditor(NSWindow *window) {

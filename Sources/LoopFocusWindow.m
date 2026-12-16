@@ -348,7 +348,7 @@ static NSString *FormatCompact(double seconds) {
 
     _settingsPanel = [self buildSettings];
     _calendar = [[LoopCalendar alloc] initWithSend:send];
-    LoopStyleInput(_taskField);
+    LoopStyleOutline(_taskField);
     [_taskField.heightAnchor constraintEqualToConstant:30].active = YES;
     _timerPanel = [NSStackView stackViewWithViews:@[_taskField, _calendar]];
     _timerPanel.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -803,7 +803,7 @@ static NSString *FormatCompact(double seconds) {
     NSTextField *field = [[LoopTaskField alloc] initWithFrame:NSMakeRect(0, 0, 160, 26)];
     field.stringValue = @(work ? self.workMinutes : self.breakMinutes).stringValue;
     field.accessibilityLabel = @"Số phút";
-    LoopStyleInput(field);
+    LoopStyleOutline(field);
     NSAlert *alert = [NSAlert new];
     alert.messageText = work ? @"Thời lượng tập trung" : @"Thời lượng nghỉ";
     alert.informativeText = [NSString stringWithFormat:@"Nhập từ 1 đến %ld phút.", (long)maximum];

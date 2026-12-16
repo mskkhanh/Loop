@@ -15,6 +15,9 @@ extern const CGFloat LoopCornerRadius, LoopBackgroundWhite, LoopLabelSize, LoopN
 NSTextField *LoopLabel(NSString *text, CGFloat size, NSColor *color);
 void LoopSetButtonTitle(NSButton *button, CGFloat size, NSColor *color);
 void LoopStyleInput(NSView *view);
+// Text fields and their buttons: a grey 1-point border and no fill, a little brighter while in use.
+void LoopStyleOutline(NSView *view);
+void LoopSetOutlineActive(NSView *view, BOOL active);
 NSTextView *_Nullable LoopActiveFieldEditor(NSWindow *window);
 BOOL LoopPerformEditingKeyEquivalent(NSEvent *event, NSWindow *window);
 NSStackView *LoopPlainGroup(NSArray<NSView *> *rows);

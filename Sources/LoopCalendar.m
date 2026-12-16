@@ -292,7 +292,7 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
     return YES;
 }
 - (BOOL)resignFirstResponder {
-    self.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.08].CGColor;
+    LoopSetOutlineActive(self, NO);
     return YES;
 }
 - (void)keyDown:(NSEvent *)event {
@@ -524,7 +524,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 - (void)styleButton:(NSButton *)button width:(CGFloat)width {
     button.bordered = NO;
     button.font = [NSFont systemFontOfSize:LoopLabelSize];
-    LoopStyleInput(button);
+    LoopStyleOutline(button);
     [button.widthAnchor constraintEqualToConstant:width].active = YES;
     [button.heightAnchor constraintEqualToConstant:RowHeight].active = YES;
 }
@@ -545,7 +545,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 - (NSTextField *)configureField:(NSTextField *)field placeholder:(NSString *)placeholder {
     field.controlSize = NSControlSizeSmall;
     field.font = [NSFont systemFontOfSize:LoopLabelSize];
-    LoopStyleInput(field);
+    LoopStyleOutline(field);
     field.placeholderString = placeholder;
     field.accessibilityLabel = placeholder;
     field.delegate = self;
