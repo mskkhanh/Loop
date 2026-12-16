@@ -271,6 +271,7 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) NSOpenPanel *appPicker;
 @property (nonatomic, strong) LoopToggle *pillTask;
 @property (nonatomic, strong) LoopToggle *pillClock;
+@property (nonatomic, strong) LoopToggle *preAlert;
 @property (nonatomic, strong) NSStackView *appsHolder;
 @property (nonatomic, strong) NSButton *addAppButton;
 @property (nonatomic, copy) NSArray<NSDictionary *> *shownApps;
@@ -445,6 +446,8 @@ static NSString *FormatCompact(double seconds) {
 - (NSStackView *)buildSettings {
     _pillTask = [self pillSwitch:@"Show task"];
     _pillClock = [self pillSwitch:@"Show time"];
+    _preAlert = [self pillSwitch:@"Nhắc trước 10 phút"];
+    _preAlert.action = @selector(preAlertChanged:);
     _captureShortcut = LoopLabel(@"", LoopNoteSize, NSColor.secondaryLabelColor);
     _captureInfo = LoopRow(@"Chụp màn hình", _captureShortcut);
     _captureAction = [self settingsAction:@"Chụp màn hình" color:NSColor.labelColor action:@selector(startCapture)];
@@ -452,6 +455,7 @@ static NSString *FormatCompact(double seconds) {
     _generalPanel = LoopPlainGroup(@[
         LoopRow(_pillTask.accessibilityLabel, _pillTask),
         LoopRow(_pillClock.accessibilityLabel, _pillClock),
+        LoopRow(_preAlert.accessibilityLabel, _preAlert),
         _captureInfo, _captureAction,
         [self settingsAction:@"Khôi phục âm nền có sẵn" color:NSColor.labelColor action:@selector(restoreSounds)],
         [self settingsAction:@"Thoát Loop" color:[NSColor colorWithSRGBRed:0.92 green:0.54 blue:0.54 alpha:1]
@@ -645,6 +649,7 @@ static NSString *FormatCompact(double seconds) {
         self.taskField.stringValue = state[@"task"] ?: @"";
         self.pillTask.state = [state[@"pillTask"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
         self.pillClock.state = [state[@"pillClock"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+        self.preAlert.state = [state[@"preAlert"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
     }
     NSNumber *eventAdded = state[@"eventAdded"];
     [self.calendar refresh:state[@"events"] ?: @[] added:eventAdded message:state[@"message"]];
@@ -693,6 +698,10 @@ static NSString *FormatCompact(double seconds) {
 - (void)pillChanged:(LoopToggle *)sender {
     self.send(@{@"command": @"focusPill", @"task": @(self.pillTask.state == NSControlStateValueOn),
                 @"clock": @(self.pillClock.state == NSControlStateValueOn)});
+}
+
+- (void)preAlertChanged:(LoopToggle *)sender {
+    self.send(@{@"command": @"focusPreAlert", @"on": @(sender.state == NSControlStateValueOn)});
 }
 
 // Enter starts (or continues) the Pomodoro and closes the window. While a period already runs it only closes.

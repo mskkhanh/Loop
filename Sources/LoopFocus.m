@@ -14,6 +14,8 @@ static NSString *const RemainingKey = @"Focus.remaining";
 static NSString *const TaskKey = @"Focus.task";
 static NSString *const HistoryKey = @"Focus.history";
 static NSString *const EventsKey = @"Focus.events";
+static NSString *const PreAlertKey = @"Focus.preAlert";
+static const NSTimeInterval PreAlertLead = 600;
 static NSString *const PillTaskKey = @"Focus.pillTask";
 static NSString *const PillClockKey = @"Focus.pillClock";
 
@@ -369,8 +371,15 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [_defaults arrayForKey:EventsKey] ?: @[];
 }
 
+// On unless switched off.
+- (BOOL)preAlert { return [_defaults objectForKey:PreAlertKey] == nil || [_defaults boolForKey:PreAlertKey]; }
+
 - (void)checkEventsAtStartup:(BOOL)startup {
-    NSDate *now = NSDate.date;
+    [self checkEventsAt:NSDate.date startup:startup];
+}
+
+// An event is announced ten minutes ahead ("pre") and again when it is due ("fired").
+- (void)checkEventsAt:(NSDate *)now startup:(BOOL)startup {
     NSArray *events = self.events;
     NSMutableArray *updated = [NSMutableArray array];
     NSMutableArray *due = [NSMutableArray array];
@@ -388,8 +397,15 @@ static NSString *WeekdayLabel(NSDate *date) {
             NSMutableDictionary *copy = [event mutableCopy];
             copy[@"fired"] = @YES;
             event = copy;
-            fired = YES;
             if (!startup || late <= 600) [due addObject:event];
+        } else if (!fired && late >= -PreAlertLead && ![event[@"pre"] boolValue] && self.preAlert) {
+            NSMutableDictionary *copy = [event mutableCopy];
+            copy[@"pre"] = @YES;
+            event = copy;
+            // Minutes left, rounded up; only the copy handed to the overlay carries it.
+            copy = [event mutableCopy];
+            copy[@"early"] = @((NSInteger)ceil(-late / 60));
+            [due addObject:copy];
         }
         [updated addObject:event];
     }
@@ -424,6 +440,8 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSString *identifier = updating ? request[@"id"] : NSUUID.UUID.UUIDString;
     // Adding within the current minute still allows its reminder.
     BOOL fired = date.timeIntervalSinceNow <= (updating ? 0 : -60);
+    // Saved with ten minutes or less to go, there is nothing left to announce ahead.
+    BOOL pre = date.timeIntervalSinceNow <= PreAlertLead;
     NSUInteger index = NSNotFound;
     if (updating) {
         index = [events indexOfObjectPassingTest:^BOOL(NSDictionary *event, NSUInteger i, BOOL *stop) {
@@ -435,12 +453,13 @@ static NSString *WeekdayLabel(NSDate *date) {
         }
         NSDictionary *previous = events[index];
         notes = previous[@"notes"] ?: @"";
-        if ([previous[@"date"] isEqual:day] && [previous[@"time"] isEqual:time] && [previous[@"fired"] boolValue]) {
-            fired = YES;
+        if ([previous[@"date"] isEqual:day] && [previous[@"time"] isEqual:time]) {
+            if ([previous[@"fired"] boolValue]) fired = YES;
+            if ([previous[@"pre"] boolValue]) pre = YES;
         }
     }
     NSDictionary *event = @{@"id": identifier, @"date": day, @"time": time,
-                            @"title": LoopTruncate(title, 60), @"notes": notes, @"fired": @(fired)};
+                            @"title": LoopTruncate(title, 60), @"notes": notes, @"fired": @(fired), @"pre": @(pre)};
     if (updating) events[index] = event;
     else [events addObject:event];
     [_defaults setObject:events forKey:EventsKey];
@@ -466,7 +485,7 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSMutableDictionary *state = [@{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
              @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
              @"task": self.task, @"stats": self.statistics, @"message": _message ?: @"",
-             @"events": self.events, @"pillTask": @(self.pillTask), @"pillClock": @(self.pillClock)} mutableCopy];
+             @"events": self.events, @"pillTask": @(self.pillTask), @"pillClock": @(self.pillClock), @"preAlert": @(self.preAlert)} mutableCopy];
     state[@"eventAdded"] = _eventAdded;
     return state;
 }
@@ -493,6 +512,9 @@ static NSString *WeekdayLabel(NSDate *date) {
         NSNumber *task = request[@"task"], *clock = request[@"clock"];
         if ([task isKindOfClass:NSNumber.class]) [_defaults setBool:task.boolValue forKey:PillTaskKey];
         if ([clock isKindOfClass:NSNumber.class]) [_defaults setBool:clock.boolValue forKey:PillClockKey];
+    } else if ([command isEqual:@"focusPreAlert"]) {
+        NSNumber *on = request[@"on"];
+        if ([on isKindOfClass:NSNumber.class]) [_defaults setBool:on.boolValue forKey:PreAlertKey];
     } else if ([command isEqual:@"focusEventAdd"] || [command isEqual:@"focusEventUpdate"]) {
         _eventAdded = @([self saveEvent:request updating:[command isEqual:@"focusEventUpdate"]]);
         [self changed];

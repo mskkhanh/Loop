@@ -349,13 +349,28 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 }
 
 - (void)showEvent:(NSDictionary *)event {
+    // Once an event is due, a notice about it being ahead that nobody clicked is out of date.
+    if (!event[@"early"]) {
+        for (NSUInteger i = _events.count; i-- > 0;) {
+            if (!_events[i][@"early"] || ![_events[i][@"id"] isEqual:event[@"id"]]) continue;
+            [_events removeObjectAtIndex:i];
+            if (i) continue;
+            [_blinkTimer invalidate];
+            _blinkTimer = nil;
+            if (_events.count) [self presentEvent];
+        }
+    }
     [_events addObject:event];
     if (_events.count == 1) [self presentEvent];
 }
 
 - (void)presentEvent {
     NSDictionary *event = _events.firstObject;
-    _tipLabel.stringValue = [NSString stringWithFormat:@"%@ · %@", event[@"time"], event[@"title"]];
+    NSString *text = [NSString stringWithFormat:@"%@ · %@", event[@"time"], event[@"title"]];
+    if (event[@"early"]) {
+        text = [NSString stringWithFormat:@"Còn %@ phút · %@ %@", event[@"early"], event[@"time"], event[@"title"]];
+    }
+    _tipLabel.stringValue = text;
     _tipLabel.maximumNumberOfLines = 0;
     _tipLabel.lineBreakMode = NSLineBreakByWordWrapping;
     _notesLabel.stringValue = event[@"notes"];
