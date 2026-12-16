@@ -77,10 +77,10 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 @interface LoopWeekView : NSView
 @property (nonatomic, copy) NSString *selectedDay;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *marks;
-@property (nonatomic, copy) void (^selectDay)(NSString *, NSRect);
+@property (nonatomic, copy) void (^selectDay)(NSString *, NSRect, BOOL);
 @property (nonatomic, copy) void (^hoverDay)(NSString *, NSRect);
 - (void)resetWeeks;
-- (BOOL)handleClickAtPoint:(NSPoint)point;
+- (BOOL)handleClick:(NSEvent *)event;
 @end
 
 @implementation LoopWeekView {
@@ -171,13 +171,17 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 }
 
 - (void)mouseDown:(NSEvent *)event {
-    [self handleClickAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+    [self handleClick:event];
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    if (![self handleClick:event]) [super rightMouseDown:event];
 }
 
 - (void)showFirstWeek:(NSDate *)week {
     if ([_firstWeek isEqual:week]) return;
     _firstWeek = week;
-    self.selectDay(@"", NSZeroRect);
+    self.selectDay(@"", NSZeroRect, NO);
     self.needsDisplay = YES;
 }
 
@@ -223,8 +227,18 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
     [self shiftWeek:delta < 0 ? 1 : -1];
 }
 
-- (BOOL)handleClickAtPoint:(NSPoint)point {
+- (BOOL)handleClick:(NSEvent *)event {
+    if (event.type != NSEventTypeLeftMouseDown && event.type != NSEventTypeRightMouseDown) return NO;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (!NSPointInRect(point, self.visibleRect)) return NO;
+    BOOL addEvent = event.type == NSEventTypeRightMouseDown || (event.modifierFlags & NSEventModifierFlagControl) != 0;
+    NSRect rect;
+    NSString *day = [self dayAtPoint:point rect:&rect];
+    if (day) {
+        self.selectDay(day, rect, addEvent);
+        return YES;
+    }
+    if (addEvent) return NO;
     if (point.x < WeekColumnWidth) {
         if (point.y < HeaderHeight) [self shiftWeek:-1];
         else if (point.y >= NextWeekTop) [self shiftWeek:1];
@@ -234,11 +248,7 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
         [self showFirstWeek:_openingWeek];
         return YES;
     }
-    NSRect rect;
-    NSString *day = [self dayAtPoint:point rect:&rect];
-    if (!day) return NO;
-    self.selectDay(day, rect);
-    return YES;
+    return NO;
 }
 
 // The day under a point, with the rectangle its popover points at.
@@ -359,7 +369,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSScrollView *_list;
     LoopEventList *_document;
     NSLayoutConstraint *_listHeight, *_detailWidth, *_detailHeight;
-    NSTextField *_time, *_title, *_notes, *_hint;
+    NSTextField *_time, *_title, *_hint;
     NSButton *_back, *_save;
     NSArray<NSDictionary *> *_events, *_shownEvents;
     NSArray<LoopEventRow *> *_rows;
@@ -374,6 +384,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSTimer *_hoverTimer;
     NSDate *_leftAt;
     NSArray<NSString *> *_submitted;
+    BOOL _returnToListAfterSave;
     void (^_send)(NSDictionary *);
 }
 
@@ -388,7 +399,9 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     _month = [LoopWeekView new];
     _month.accessibilityLabel = @"Lịch";
     __weak LoopCalendar *weakSelf = self;
-    _month.selectDay = ^(NSString *day, NSRect rect) { [weakSelf select:day relativeTo:rect]; };
+    _month.selectDay = ^(NSString *day, NSRect rect, BOOL addEvent) {
+        [weakSelf select:day relativeTo:rect addEvent:addEvent];
+    };
     _month.hoverDay = ^(NSString *day, NSRect rect) { [weakSelf hover:day relativeTo:rect]; };
     [self addArrangedSubview:_month];
     [NSLayoutConstraint activateConstraints:@[
@@ -427,14 +440,13 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         name:NSViewBoundsDidChangeNotification object:_list.contentView];
     _listHeight = [_list.heightAnchor constraintEqualToConstant:RowHeight];
     _listHeight.active = YES;
-    NSButton *add = [self inputButton:@"+ Sự kiện mới" width:104 action:@selector(newEvent:)];
-    _listPage = EventPage(@[_list, add]);
+    NSTextField *listHint = LoopLabel(@"Bấm phải vào ngày để thêm", 10, NSColor.tertiaryLabelColor);
+    _listPage = EventPage(@[_list, listHint]);
 
     _time = [self field:@"HH:mm"];
     _time.font = [NSFont monospacedDigitSystemFontOfSize:LoopLabelSize weight:NSFontWeightRegular];
     [_time.widthAnchor constraintEqualToConstant:60].active = YES;
     _title = [self field:@"Tên sự kiện"];
-    _notes = [self field:@"Ghi chú"];
     _back = [self inputButton:@"‹" width:24 action:@selector(showList:)];
     _back.accessibilityLabel = @"Quay lại";
     _save = [self inputButton:@"Lưu" width:52 action:@selector(saveEvent:)];
@@ -443,10 +455,9 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSStackView *row = [NSStackView stackViewWithViews:@[_back, _time, [NSView new], _save]];
     row.spacing = 6;
     row.alignment = NSLayoutAttributeCenterY;
-    _form = EventPage(@[_title, _notes, row, _hint]);
+    _form = EventPage(@[_title, row, _hint]);
     _form.spacing = 8;
-    _title.nextKeyView = _notes;
-    _notes.nextKeyView = _time;
+    _title.nextKeyView = _time;
     _form.hidden = YES;
 
     _detail = [LoopEventDetail new];
@@ -475,7 +486,6 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         [_list.widthAnchor constraintEqualToAnchor:_listPage.widthAnchor],
         [row.widthAnchor constraintEqualToAnchor:_form.widthAnchor],
         [_title.widthAnchor constraintEqualToAnchor:_form.widthAnchor],
-        [_notes.widthAnchor constraintEqualToAnchor:_form.widthAnchor],
     ]];
     NSViewController *controller = [NSViewController new];
     controller.view = _detail;
@@ -514,18 +524,19 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     return YES;
 }
 
-- (void)select:(NSString *)day relativeTo:(NSRect)rect {
+- (void)select:(NSString *)day relativeTo:(NSRect)rect addEvent:(BOOL)addEvent {
     // Clicking the day whose list is only hovered keeps it open; clicking it again closes it.
-    if (!day.length || (_pinned && [_month.selectedDay isEqual:day])) {
+    BOOL sameDay = [_month.selectedDay isEqual:day];
+    if (!day.length || (!addEvent && _pinned && sameDay)) {
         [_popover close];
         return;
     }
     _pinned = YES;
-    if ([_month.selectedDay isEqual:day] && _popover.isShown) {
+    if (!addEvent && sameDay && _popover.isShown) {
         [self pinPopover];
         return;
     }
-    [self showDay:day relativeTo:rect];
+    [self showDay:day relativeTo:rect addEvent:addEvent];
 }
 
 - (void)hover:(NSString *)day relativeTo:(NSRect)rect {
@@ -535,7 +546,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     _hoverCell = [_month.window convertRectToScreen:[_month convertRect:NSInsetRect(rect, -(columnWidth - NSWidth(rect)) / 2, -2)
                                                               toView:nil]];
     _leftAt = nil;
-    [self showDay:day relativeTo:rect];
+    [self showDay:day relativeTo:rect addEvent:NO];
     if (_hoverTimer) return;
     __weak LoopCalendar *weakSelf = self;
     _hoverTimer = [NSTimer scheduledTimerWithTimeInterval:0.03 repeats:YES block:^(NSTimer *timer) {
@@ -554,19 +565,17 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     }
 }
 
-- (void)showDay:(NSString *)day relativeTo:(NSRect)rect {
+- (void)showDay:(NSString *)day relativeTo:(NSRect)rect addEvent:(BOOL)addEvent {
     if (!_popover) [self buildPopover];
     _month.selectedDay = day;
     _month.needsDisplay = YES;
     // A transient popover would take clicks away from the window while it is only hovered.
     _popover.behavior = _pinned ? NSPopoverBehaviorTransient : NSPopoverBehaviorApplicationDefined;
     _detail.focusable = _pinned;
-    if (_month.marks[day]) {
+    if (!addEvent && _month.marks[day]) {
         [self showList:nil];
         [_document scrollPoint:NSZeroPoint];
     } else {
-        if (_submitted) _submitted = @[];
-        [_detail.window makeFirstResponder:_detail];
         [self showForm:nil];
     }
     NSRectEdge edge = NSMidX(rect) < NSMidX(_month.bounds) ? NSMinXEdge : NSMaxXEdge;
@@ -648,8 +657,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         }
     } else if (event.window != _detail.window) {
         // Handle clicks on the calendar before AppKit dismisses the transient popover.
-        if (event.type == NSEventTypeLeftMouseDown && event.window == parent &&
-            [_month handleClickAtPoint:[_month convertPoint:event.locationInWindow fromView:nil]]) return nil;
+        if (event.window == parent && [_month handleClick:event]) return nil;
         [_popover close];
     } else if (!_pinned) {
         // A click in a hovered list keeps it, so its buttons can be used.
@@ -706,7 +714,8 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         if (!added.boolValue) {
             [self showHint:message.length ? message : @"Không lưu được sự kiện."];
         } else if ([submitted isEqual:[self formValues]]) {
-            [self showList:nil];
+            if (_returnToListAfterSave) [self showList:nil];
+            else [_popover close];
         }
     }
 }
@@ -832,10 +841,6 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     [self fitPopover];
 }
 
-- (void)newEvent:(id)sender {
-    [self showForm:nil];
-}
-
 - (void)editEvent:(NSButton *)sender {
     for (NSDictionary *event in _shownEvents) {
         if (![event[@"id"] isEqual:sender.identifier]) continue;
@@ -845,13 +850,14 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 }
 
 - (void)showForm:(NSDictionary *)event {
+    if (_submitted) _submitted = @[];
+    [_detail.window makeFirstResponder:_detail];
     [self clearHover];
     _back.hidden = !_month.marks[_month.selectedDay];
     _editingID = event[@"id"];
     NSInteger hour = [Calendar() component:NSCalendarUnitHour fromDate:NSDate.date];
     _time.stringValue = event[@"time"] ?: [NSString stringWithFormat:@"%02ld:00", (long)((hour + 1) % 24)];
     _title.stringValue = event[@"title"] ?: @"";
-    _notes.stringValue = event[@"notes"] ?: @"";
     _save.enabled = !_submitted;
     _hint.hidden = YES;
     _form.hidden = NO;
@@ -861,8 +867,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 }
 
 - (NSArray<NSString *> *)formValues {
-    return @[((LoopTaskField *)_time).typedText, ((LoopTaskField *)_title).typedText,
-             ((LoopTaskField *)_notes).typedText];
+    return @[((LoopTaskField *)_time).typedText, ((LoopTaskField *)_title).typedText];
 }
 
 - (void)showHint:(NSString *)hint {
@@ -877,10 +882,10 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSTextView *editor = LoopActiveFieldEditor(_detail.window);
     if (editor.hasMarkedText) [editor unmarkText];
     NSArray<NSString *> *values = [self formValues];
+    NSString *time = values[0], *title = values[1];
     [_detail.window makeFirstResponder:_detail];
-    NSArray<NSTextField *> *fields = @[_time, _title, _notes];
-    for (NSUInteger i = 0; i < fields.count; i++) fields[i].stringValue = values[i];
-    NSString *time = values[0], *title = values[1], *notes = values[2];
+    _time.stringValue = time;
+    _title.stringValue = title;
     NSString *hint = nil;
     if (!LoopEventDate(_month.selectedDay, time)) hint = @"Nhập giờ theo dạng HH:mm.";
     else if (![title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) hint = @"Nhập tên sự kiện.";
@@ -891,9 +896,10 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         return;
     }
     _submitted = values;
+    _returnToListAfterSave = !_back.hidden;
     _save.enabled = NO;
     NSMutableDictionary *request = [@{@"command": _editingID ? @"focusEventUpdate" : @"focusEventAdd",
-        @"date": _month.selectedDay, @"time": time, @"title": title, @"notes": notes} mutableCopy];
+        @"date": _month.selectedDay, @"time": time, @"title": title} mutableCopy];
     if (_editingID) request[@"id"] = _editingID;
     _send(request);
 }

@@ -409,13 +409,13 @@ static NSString *WeekdayLabel(NSDate *date) {
         return NO;
     }
     NSString *day = request[@"date"], *time = request[@"time"];
-    NSString *title = request[@"title"], *notes = request[@"notes"];
+    NSString *title = request[@"title"], *notes = @"";
     NSDate *date = LoopEventDate(day, time);
     if (!date) {
         _message = @"Nhập giờ theo dạng HH:mm.";
         return NO;
     }
-    if (![title isKindOfClass:NSString.class] || ![notes isKindOfClass:NSString.class]) return NO;
+    if (![title isKindOfClass:NSString.class]) return NO;
     title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (!title.length) {
         _message = @"Nhập tên sự kiện.";
@@ -434,12 +434,13 @@ static NSString *WeekdayLabel(NSDate *date) {
             return NO;
         }
         NSDictionary *previous = events[index];
+        notes = previous[@"notes"] ?: @"";
         if ([previous[@"date"] isEqual:day] && [previous[@"time"] isEqual:time] && [previous[@"fired"] boolValue]) {
             fired = YES;
         }
     }
     NSDictionary *event = @{@"id": identifier, @"date": day, @"time": time,
-                            @"title": LoopTruncate(title, 60), @"notes": LoopTruncate(notes, 200), @"fired": @(fired)};
+                            @"title": LoopTruncate(title, 60), @"notes": notes, @"fired": @(fired)};
     if (updating) events[index] = event;
     else [events addObject:event];
     [_defaults setObject:events forKey:EventsKey];
