@@ -2,6 +2,7 @@
 #import <Carbon/Carbon.h>
 #import "LoopChannel.h"
 #import "LoopBackground.h"
+#import "LoopCaptureStatus.h"
 #import "LoopFocus.h"
 #import "LoopFocusOverlay.h"
 #import "LoopGuard.h"
@@ -25,10 +26,8 @@ static const UInt32 LoopFocusStopHotKeyID = 4;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
 @property (nonatomic) BOOL closingPanel;
 @property (nonatomic) BOOL capturePending;
-@property (nonatomic) BOOL focusPending;
 @property (nonatomic) BOOL panelIsFocus;
-@property (nonatomic) BOOL focusReady;
-@property (nonatomic) BOOL focusStatsPending;   // the window being opened shows the statistics tab
+@property (nonatomic, strong, nullable) NSNumber *pendingFocusTab;
 - (void)beginCapture;
 @end
 
@@ -79,8 +78,17 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.focus.onTick = ^{ [weakSelf showFocusTime]; };
     self.focus.onEventDue = ^(NSDictionary *event) { [weakSelf.focusOverlay showEvent:event]; };
     self.focusOverlay.onOpen = ^{ [weakSelf openFocusWindow]; };
-    self.focusOverlay.isFocusOpen = ^BOOL { return weakSelf.panel.isRunning && weakSelf.panelIsFocus; };
-    self.focusOverlay.onOpenStats = ^{ [weakSelf openFocusStats]; };
+    self.focusOverlay.onHoverOpen = ^BOOL {
+        LoopAgent *agent = weakSelf;
+        if (agent.panel.isRunning || agent.capture.isRunning || agent.capturePending || LoopScreenshotInProgress()) return NO;
+        [agent launchPanelForTab:@0];
+        return agent.panel.isRunning && agent.panelIsFocus;
+    };
+    self.focusOverlay.onOpenStats = ^{ [weakSelf showFocusTab:@1]; };
+    self.focusOverlay.onFrameChange = ^(NSRect frame) {
+        LoopAgent *agent = weakSelf;
+        if (agent.panelIsFocus && !agent.closingPanel) [agent.channel send:@{@"pillFrame": NSStringFromRect(frame)}];
+    };
     [self.focus resume];
     [self registerShortcuts];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
@@ -95,7 +103,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 
 - (void)focusChanged {
     [self showFocusTime];
-    [self.channel send:@{@"focus": self.focus.state}];
+    if (self.panelIsFocus && !self.closingPanel) [self.channel send:@{@"focus": self.focus.state}];
 }
 
 - (void)registerShortcuts {
@@ -219,15 +227,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             [channel send:@{@"rules": rules, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
         }];
     } else if ([command isEqual:@"focusShow"]) {
-        [self openFocusWindow];
-    } else if ([command isEqual:@"focusOpen"]) {
-        if (self.closingPanel) return;
-        self.panelIsFocus = YES;
-        self.focusReady = YES;
-        NSMutableDictionary *message = [@{@"focus": self.focus.state, @"focusReady": @YES} mutableCopy];
-        if (self.focusStatsPending) message[@"tab"] = @1;
-        self.focusStatsPending = NO;
-        [self.channel send:message];
+        [self showFocusTab:@0];
     } else if ([command hasPrefix:@"focus"]) {
         [self.focus handleCommand:request];
     } else if ([command isEqual:@"capture"]) {
@@ -272,51 +272,47 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)showPanel {
-    [self launchPanelForFocus:NO];
+    [self launchPanelForTab:nil];
 }
 
-// Open Pomodoro by itself. If the music panel is running, wait for it to close first.
 - (void)openFocusWindow {
     if (self.capture.isRunning) return;
-    if (self.panel.isRunning && self.panelIsFocus) {
-        self.closingPanel = YES;
-        [self.channel send:@{@"close": @YES}];
-        return;
-    }
-    if (self.panel.isRunning) {
-        self.focusPending = YES;
+    if (self.pendingFocusTab) {
+        self.pendingFocusTab = nil;
+    } else if (self.panel.isRunning && self.panelIsFocus && !self.closingPanel) {
         self.closingPanel = YES;
         [self.channel send:@{@"close": @YES}];
     } else {
-        [self launchPanelForFocus:YES];
+        [self showFocusTab:@0];
     }
 }
 
-// A double-click on the clock: the Pomodoro window on its statistics tab, opening it first if it is closed.
-- (void)openFocusStats {
+- (void)showFocusTab:(NSNumber *)tab {
     if (self.capture.isRunning) return;
-    self.focusStatsPending = YES;
-    if (self.panel.isRunning && self.panelIsFocus) {
-        if (self.closingPanel) self.focusPending = YES;
-        else if (self.focusReady) {
-            self.focusStatsPending = NO;
-            [self.channel send:@{@"focus": self.focus.state, @"tab": @1}];
+    if (!self.panel.isRunning) {
+        [self launchPanelForTab:tab];
+    } else if (self.panelIsFocus && !self.closingPanel) {
+        [self.channel send:@{@"tab": tab}];
+    } else {
+        // A second click can request statistics while the previous helper is still exiting.
+        self.pendingFocusTab = tab;
+        if (!self.closingPanel) {
+            self.closingPanel = YES;
+            [self.channel send:@{@"close": @YES}];
         }
-        return;
     }
-    [self openFocusWindow];
 }
 
-- (void)launchPanelForFocus:(BOOL)focus {
+- (void)launchPanelForTab:(nullable NSNumber *)tab {
     if (self.panel.isRunning || self.capture.isRunning) return;
-    if (focus) self.focusPending = NO;
+    self.pendingFocusTab = nil;
+    BOOL focus = tab != nil;
     [self applicationExited:nil];
 
     NSRect anchor = focus ? self.focusOverlay.pillFrame : [self panelAnchor];
     NSURL *app = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Loop Menu.app"];
     NSURL *executable = [NSBundle bundleWithURL:app].executableURL;
     if (!executable) {
-        self.focusStatsPending = NO;
         NSLog(@"Loop could not locate its menu helper");
         return;
     }
@@ -348,29 +344,29 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             agent.panel = nil;
             agent.closingPanel = NO;
             agent.panelIsFocus = NO;
-            agent.focusReady = NO;
-            if (agent.focusPending) {
-                agent.focusPending = NO;
-                [agent launchPanelForFocus:YES];
-            } else {
-                agent.focusStatsPending = NO;
-                if (agent.capturePending) [agent beginCapture];
-            }
+            agent.focusOverlay.focusWindowOpen = NO;
+            if (agent.pendingFocusTab) [agent launchPanelForTab:agent.pendingFocusTab];
+            else if (agent.capturePending) [agent beginCapture];
         });
     };
 
     NSError *error = nil;
     if (![panel launchAndReturnError:&error]) {
-        self.focusStatsPending = NO;
         NSLog(@"Loop could not launch its menu: %@", error);
         [channel close];
         return;
     }
     self.panel = panel;
+    [self.channel close];
     self.channel = channel;
     self.closingPanel = NO;
     self.panelIsFocus = focus;
-    self.focusReady = NO;
+    if (focus) {
+        NSRect pill = self.focusOverlay.visiblePillFrame;
+        [channel send:@{@"focus": self.focus.state, @"tab": tab, @"pillFrame": NSStringFromRect(pill),
+                        @"pointerWasInside": @(NSPointInRect(NSEvent.mouseLocation, pill))}];
+    }
+    self.focusOverlay.focusWindowOpen = focus;
 }
 
 - (NSRect)panelAnchor {

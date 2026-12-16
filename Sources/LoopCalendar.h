@@ -3,8 +3,9 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface LoopCalendar : NSStackView
-- (instancetype)initWithSend:(void (^)(NSDictionary *))send resize:(void (^)(void))resize;
-- (void)refresh:(NSArray<NSDictionary *> *)events added:(nullable NSNumber *)added;
+- (instancetype)initWithSend:(void (^)(NSDictionary *))send;
+- (void)refresh:(NSArray<NSDictionary *> *)events added:(nullable NSNumber *)added message:(nullable NSString *)message;
+- (BOOL)preventsPointerCloseAtPoint:(NSPoint)point;
 @end
 
 NS_ASSUME_NONNULL_END

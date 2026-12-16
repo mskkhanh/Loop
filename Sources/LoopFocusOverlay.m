@@ -3,6 +3,7 @@
 
 static NSString *const ClockPositionKey = @"Focus.clockPosition";
 static const CGFloat PillHeight = 20, PillPadding = 9, PillCornerRadius = 5;
+static const NSTimeInterval HoverDelay = 0.15, HoverClickGrace = 0.6;
 
 static NSRect FrameOnScreen(NSRect frame, NSRect bounds) {
     frame.size.width = MIN(NSWidth(frame), NSWidth(bounds));
@@ -38,8 +39,7 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
 @interface LoopPillView : NSView
 @property (nonatomic, copy) void (^onRightClick)(void);
-@property (nonatomic, copy) void (^onClick)(NSEventModifierFlags modifiers);
-@property (nonatomic, copy) void (^onSecondPress)(void);
+@property (nonatomic, copy) void (^onClick)(void);
 @property (nonatomic, copy) void (^onDoubleClick)(NSEventModifierFlags modifiers);
 @property (nonatomic, copy) void (^onHover)(void);
 @property (nonatomic, copy) void (^onDragStart)(void);
@@ -67,7 +67,7 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     _mouseDownOrigin = self.window.frame.origin;
     _clickCount = event.clickCount;
     _clickModifiers = event.modifierFlags;
-    if (_clickCount == 2 && self.onSecondPress) self.onSecondPress();
+    if (self.onHover) self.onHover();
 }
 
 - (void)dragTo:(NSPoint)mouse {
@@ -94,8 +94,8 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
         if (self.onMoved) self.onMoved();
     } else if (_clickCount == 2 && self.onDoubleClick) {
         self.onDoubleClick(_clickModifiers);
-    } else if (_clickCount == 1 && self.onClick) {
-        self.onClick(_clickModifiers);
+    } else if (_clickCount == 1 && !(_clickModifiers & NSEventModifierFlagOption) && self.onClick) {
+        self.onClick();
     }
 }
 
@@ -145,8 +145,9 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     NSString *_title, *_task;
     BOOL _showTask, _showClock;
     BOOL _hovering;
-    NSTimer *_hoverTimer;      // a safety net: also looks at where the mouse is, 10 times a second, while the clock shows
-    NSTimer *_clickTimer;
+    NSPoint _hoverPoint;
+    NSTimeInterval _hoverOpenAt, _hoverOpenedAt;
+    NSTimer *_hoverTimer;
     NSTimer *_blinkTimer;
     NSMutableArray<NSDictionary *> *_events;
 }
@@ -168,22 +169,19 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
     _pill = [LoopPillView new];
     __weak LoopFocusOverlay *weakSelf = self;
-    _pill.onRightClick = ^{ [weakSelf openWindow]; };
-    _pill.onClick = ^(NSEventModifierFlags modifiers) { [weakSelf click:modifiers]; };
-    _pill.onSecondPress = ^{ [weakSelf cancelClick]; };
+    _pill.onRightClick = ^{
+        if (weakSelf.onOpen) weakSelf.onOpen();
+    };
+    _pill.onClick = ^{ [weakSelf click]; };
     _pill.wantsLayer = YES;
     _pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
     _pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
     _pill.onDoubleClick = ^(NSEventModifierFlags modifiers) {
-        [weakSelf cancelClick];
         if (modifiers & NSEventModifierFlagOption) [weakSelf resetPosition];
         else if (weakSelf.onOpenStats) weakSelf.onOpenStats();
     };
     _pill.onHover = ^{ [weakSelf checkMouse]; };
-    _pill.onDragStart = ^{
-        [weakSelf cancelClick];
-        [weakSelf hover:NO];
-    };
+    _pill.onDragStart = ^{ [weakSelf beginDrag]; };
     _pill.onMoved = ^{ [weakSelf savePosition]; };
     _panel.contentView = _pill;
     [_pill updateTrackingAreas];
@@ -235,35 +233,29 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
 - (void)dealloc {
     [_hoverTimer invalidate];
-    [_clickTimer invalidate];
     [_blinkTimer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
-- (void)cancelClick {
-    [_clickTimer invalidate];
-    _clickTimer = nil;
-}
-
-- (void)openWindow {
-    [self cancelClick];
+- (void)click {
+    if (self.focusWindowOpen && _hoverOpenedAt &&
+        NSProcessInfo.processInfo.systemUptime - _hoverOpenedAt < HoverClickGrace) return;
     if (self.onOpen) self.onOpen();
 }
 
-- (void)click:(NSEventModifierFlags)modifiers {
-    BOOL open = self.isFocusOpen && self.isFocusOpen();
-    if (!(modifiers & NSEventModifierFlagOption) && !open) {
-        [self openWindow];
-        return;
-    }
-    [self cancelClick];
-    __weak LoopFocusOverlay *weakSelf = self;
-    _clickTimer = [NSTimer scheduledTimerWithTimeInterval:NSEvent.doubleClickInterval repeats:NO block:^(NSTimer *timer) {
-        LoopFocusOverlay *overlay = weakSelf;
-        BOOL stillOpen = overlay.isFocusOpen && overlay.isFocusOpen();
-        if (open == stillOpen) [overlay openWindow];
-        else [overlay cancelClick];
-    }];
+- (void)beginDrag {
+    _hovering = YES;
+    _hoverOpenAt = 0;
+    [self updateTaskTip];
+}
+
+- (void)setFocusWindowOpen:(BOOL)open {
+    if (_focusWindowOpen == open) return;
+    _focusWindowOpen = open;
+    if (!open) _hoverOpenedAt = 0;
+    [self checkMouse];
+    _hoverOpenAt = 0;
+    [self updateTaskTip];
 }
 
 - (void)showTitle:(NSString *)title task:(NSString *)task showTask:(BOOL)showTask showClock:(BOOL)showClock {
@@ -273,11 +265,10 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     _showClock = showClock;
     if (!title) {
         [_pill cancelPress];
-        [self cancelClick];
         [_hoverTimer invalidate];
         _hoverTimer = nil;
         [_panel orderOut:nil];
-        [self hover:NO];
+        [self checkMouse];
         return;
     }
     [self updateLabel];
@@ -288,13 +279,14 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     }
     if (!_hoverTimer) {
         __weak LoopFocusOverlay *weakSelf = self;
-        _hoverTimer = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        _hoverTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
             [weakSelf updateLabel];
             [weakSelf checkMouse];
         }];
         [NSRunLoop.mainRunLoop addTimer:_hoverTimer forMode:NSRunLoopCommonModes];
     }
-    [self hover:[self mouseIsOverPill]];
+    [self checkMouse];
+    [self updateTaskTip];
 }
 
 - (void)updateLabel {
@@ -315,20 +307,35 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     [self place];
 }
 
-- (BOOL)mouseIsOverPill {
-    return _panel.isVisible && !_pill.isDragging && NSPointInRect(NSEvent.mouseLocation, NSInsetRect(_panel.frame, -1, -1));
-}
-
 // The same as the tracking area, in case macOS does not deliver the enter and exit events to this panel.
 - (void)checkMouse {
-    BOOL inside = [self mouseIsOverPill];
-    if (inside != _hovering) [self hover:inside];
+    NSRect frame = _panel.isVisible ? _panel.frame : NSZeroRect;
+    if (!NSEqualRects(frame, _visiblePillFrame)) {
+        _visiblePillFrame = frame;
+        if (self.onFrameChange) self.onFrameChange(frame);
+    }
+    if (_pill.isDragging) return;
+    NSPoint mouse = NSEvent.mouseLocation;
+    BOOL inside = NSPointInRect(mouse, frame);
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (inside != _hovering) {
+        _hovering = inside;
+        _hoverOpenAt = inside ? now + HoverDelay : 0;
+        [self updateTaskTip];
+    }
+    if (self.focusWindowOpen || NSEvent.pressedMouseButtons) _hoverOpenAt = 0;
+    if (_hoverOpenAt && !NSEqualPoints(mouse, _hoverPoint)) _hoverOpenAt = now + HoverDelay;
+    _hoverPoint = mouse;
+    // Only one attempt per visit, including when the music panel or screenshot tool blocks it.
+    if (_hoverOpenAt && now >= _hoverOpenAt) {
+        _hoverOpenAt = 0;
+        if (self.onHoverOpen && self.onHoverOpen()) _hoverOpenedAt = NSProcessInfo.processInfo.systemUptime;
+    }
 }
 
-- (void)hover:(BOOL)inside {
-    _hovering = inside;
+- (void)updateTaskTip {
     if (_events.count) return;
-    if (inside && _task.length && !_showTask) {
+    if (_hovering && !_pill.isDragging && !self.focusWindowOpen && _task.length && !_showTask) {
         if (!_tipPanel.isVisible || ![_tipLabel.stringValue isEqual:_task]) {
             _tipLabel.stringValue = _task;
             [self placeTip];
@@ -378,7 +385,8 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     _tipLabel.maximumNumberOfLines = 1;
     _tipLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _notesLabel.hidden = YES;
-    [self hover:[self mouseIsOverPill]];
+    [self checkMouse];
+    [self updateTaskTip];
 }
 
 // Show the tip below the pill, or above it when there is no room.
@@ -470,7 +478,7 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     CGFloat height = ceil(labelSize.height);
     _label.frame = NSMakeRect(PillPadding, round((NSHeight(frame) - height) / 2),
                               MAX(0, NSWidth(frame) - 2 * PillPadding), height);
-    [self hover:[self mouseIsOverPill]];
+    [self checkMouse];
     if (moved && _tipPanel.isVisible) [self placeTip];
 }
 

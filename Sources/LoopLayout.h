@@ -4,6 +4,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Shared pieces of the dark settings-style windows: a small heading, a rounded group of rows and a row.
 NSTextField *LoopHeading(NSString *name);
+void LoopStyleInput(NSTextField *field);
+NSTextView *_Nullable LoopActiveFieldEditor(NSWindow *window);
+BOOL LoopPerformEditingKeyEquivalent(NSEvent *event, NSWindow *window);
 NSBox *LoopGroup(NSArray<NSStackView *> *rows);
 // The same rows without the frame, the fill or the dividers.
 NSStackView *LoopPlainGroup(NSArray<NSStackView *> *rows);

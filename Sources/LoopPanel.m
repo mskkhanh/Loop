@@ -1,8 +1,8 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <libproc.h>
 #import "LoopPlayback.h"
+#import "LoopCaptureStatus.h"
 #import "LoopChannel.h"
 #import "LoopFocusWindow.h"
 #import "LoopSettings.h"
@@ -495,26 +495,6 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 @end
 
-// True while the macOS screenshot tool (Shift-Command-3/4/5) is running. Using it moves the pointer
-// off the panel and clicks outside it, which would otherwise close the panel before it is captured.
-static BOOL ScreenshotInProgress(void) {
-    int bytes = proc_listallpids(NULL, 0);
-    if (bytes <= 0) return NO;
-    NSMutableData *buffer = [NSMutableData dataWithLength:(NSUInteger)bytes + 16 * sizeof(pid_t)];
-    bytes = proc_listallpids(buffer.mutableBytes, (int)buffer.length);
-    if (bytes <= 0) return NO;
-    const pid_t *pids = buffer.bytes;
-    for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
-        if (pids[i] <= 0) continue;
-        char name[2 * MAXCOMLEN + 1] = {0};
-        if (proc_name(pids[i], name, sizeof name) <= 0) continue;
-        if (!strcmp(name, "screencaptureui") || !strcmp(name, "screencapture") || !strcmp(name, "Screenshot")) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
 @interface LoopWindow : NSPanel
 @end
 
@@ -540,45 +520,27 @@ static BOOL ScreenshotInProgress(void) {
 @implementation LoopPanelApp
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    self.window = [[LoopWindow alloc] initWithContentRect:NSMakeRect(0, 0, PanelWidth, 220)
-        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
-        backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"Loop";
-    self.window.level = NSPopUpMenuWindowLevel;
-    // The panel is solid black. Clear the window only beyond the rounded corners.
-    self.window.opaque = NO;
-    self.window.backgroundColor = NSColor.clearColor;
-    self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    self.window.hasShadow = NO;
-    self.window.hidesOnDeactivate = NO;
-    self.window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                                     NSWindowCollectionBehaviorFullScreenAuxiliary;
-
     __weak LoopPanelApp *weakSelf = self;
     self.channel = [[LoopChannel alloc] initWithInput:NSFileHandle.fileHandleWithStandardInput
                                               output:NSFileHandle.fileHandleWithStandardOutput];
-    self.controller = [LoopPanel new];
-    self.controller.resize = ^(NSSize size) { [weakSelf placeWindow:size]; };
-    self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
-    self.controller.showPicker = ^{ [weakSelf chooseFile]; };
-    self.controller.showSettings = ^{ [weakSelf showBackgroundSettings]; };
-
     [self.channel receive:^(NSDictionary *state) {
         LoopPanelApp *app = weakSelf;
         if (!app) return;
         if (!state || [state[@"close"] boolValue]) {
-            [NSApp terminate:nil];
+            if (app.focusWindow) [app.focusWindow.window close];
+            else [NSApp terminate:nil];
             return;
         }
-        if (state[@"focus"]) {
-            if (app.focusWindow && (app.focusWindow.window.isVisible || [state[@"focusReady"] boolValue])) {
-                [app.focusWindow refresh:state[@"focus"]];
+        if (app.focusOnly) {
+            if (!app.focusWindow && state[@"focus"]) {
+                [app showFocusWindow:state];
+            } else {
+                if (state[@"pillFrame"]) app.focusWindow.pillFrame = NSRectFromString(state[@"pillFrame"]);
+                if (state[@"focus"]) [app.focusWindow refresh:state[@"focus"]];
                 if (state[@"tab"]) [app.focusWindow showTab:[state[@"tab"] integerValue]];
-                if (!app.focusWindow.window.isVisible) [app presentFocusWindow];
             }
             return;
         }
-        if (app.focusOnly) return;
         NSArray *widgets = state[@"widgets"];
         NSArray *rules = state[@"rules"];
         if (widgets || rules) {
@@ -597,8 +559,28 @@ static BOOL ScreenshotInProgress(void) {
             [app.controller refresh];
         }
     }];
-    if (self.focusOnly) [self showFocusWindow];
-    else [self.channel send:@{@"ready": @YES}];
+    if (self.focusOnly) return;
+
+    self.window = [[LoopWindow alloc] initWithContentRect:NSMakeRect(0, 0, PanelWidth, 220)
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    self.window.title = @"Loop";
+    self.window.level = NSPopUpMenuWindowLevel;
+    // The panel is solid black. Clear the window only beyond the rounded corners.
+    self.window.opaque = NO;
+    self.window.backgroundColor = NSColor.clearColor;
+    self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.window.hasShadow = NO;
+    self.window.hidesOnDeactivate = NO;
+    self.window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                     NSWindowCollectionBehaviorFullScreenAuxiliary;
+
+    self.controller = [LoopPanel new];
+    self.controller.resize = ^(NSSize size) { [weakSelf placeWindow:size]; };
+    self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
+    self.controller.showPicker = ^{ [weakSelf chooseFile]; };
+    self.controller.showSettings = ^{ [weakSelf showBackgroundSettings]; };
+    [self.channel send:@{@"ready": @YES}];
 }
 
 - (void)presentWindow {
@@ -613,15 +595,30 @@ static BOOL ScreenshotInProgress(void) {
     // This leaves enough room to move from the menu bar icon to the list.
     self.pointerTimer = [NSTimer scheduledTimerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *timer) {
         LoopPanelApp *app = weakSelf;
-        if (!app || app.picker || app.controller.showingMenu || app.controller.draggingTrack || !app.window.isVisible) return;
+        if (app.focusOnly) {
+            [app checkFocusPointer];
+            return;
+        }
+        if (app.picker || app.controller.showingMenu || app.controller.draggingTrack || !app.window.isVisible) return;
 
         if (NSPointInRect(NSEvent.mouseLocation, app.window.frame)) {
             app.pointerWasInside = YES;
-        } else if (app.pointerWasInside && !ScreenshotInProgress()) {
+        } else if (app.pointerWasInside && !LoopScreenshotInProgress()) {
             [NSApp terminate:nil];
         }
     }];
     self.pointerTimer.tolerance = 0.01;
+}
+
+- (void)checkFocusPointer {
+    LoopFocusWindow *focus = self.focusWindow;
+    if (!focus.window.isVisible) return;
+    NSPoint point = NSEvent.mouseLocation;
+    if ([focus containsPointer:point]) {
+        self.pointerWasInside = YES;
+    } else if (self.pointerWasInside && ![focus preventsPointerCloseAtPoint:point] && !LoopScreenshotInProgress()) {
+        [focus.window close];
+    }
 }
 
 - (void)placeWindow:(NSSize)size {
@@ -654,7 +651,7 @@ static BOOL ScreenshotInProgress(void) {
                 screenPoint = [event.window convertRectToScreen:point].origin;
             }
             if (!NSPointInRect(screenPoint, app.window.frame) && !NSPointInRect(screenPoint, app.anchor) &&
-                !ScreenshotInProgress()) {
+                !LoopScreenshotInProgress()) {
                 [NSApp terminate:nil];
             }
         }];
@@ -673,24 +670,25 @@ static BOOL ScreenshotInProgress(void) {
     [self.channel send:@{@"command": @"backgroundSettings"}];
 }
 
-- (void)showFocusWindow {
+- (void)showFocusWindow:(NSDictionary *)state {
     __weak LoopChannel *channel = self.channel;
     self.focusWindow = [[LoopFocusWindow alloc] initWithAnchor:self.anchor send:^(NSDictionary *request) {
         [channel send:request];
     }];
-    [self.channel send:@{@"command": @"focusOpen"}];
-}
-
-- (void)presentFocusWindow {
+    self.focusWindow.pillFrame = NSRectFromString(state[@"pillFrame"]);
+    [self.focusWindow refresh:state[@"focus"]];
+    [self.focusWindow showTab:[state[@"tab"] integerValue]];
     NSWindow *window = self.focusWindow.window;
     window.delegate = self;
     // This helper starts in the background, so macOS may refuse to bring it forward. Without this the window
     // opens behind the app in front.
     window.level = NSFloatingWindowLevel;
-    [self.window orderOut:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [self.focusWindow showWindow:nil];
     [window orderFrontRegardless];
+    [window makeKeyWindow];
+    self.pointerWasInside = [state[@"pointerWasInside"] boolValue] || [self.focusWindow containsPointer:NSEvent.mouseLocation];
+    [self watchPointer];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {

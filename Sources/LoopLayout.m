@@ -7,6 +7,40 @@ NSTextField *LoopHeading(NSString *name) {
     return label;
 }
 
+void LoopStyleInput(NSTextField *field) {
+    field.bordered = NO;
+    field.bezeled = NO;
+    field.drawsBackground = NO;
+    field.focusRingType = NSFocusRingTypeNone;
+    field.wantsLayer = YES;
+    field.layer.cornerRadius = 6;
+    field.layer.backgroundColor = NSColor.blackColor.CGColor;
+}
+
+NSTextView *LoopActiveFieldEditor(NSWindow *window) {
+    NSResponder *responder = window.firstResponder;
+    if (![responder isKindOfClass:NSTextView.class]) return nil;
+    NSTextView *editor = (NSTextView *)responder;
+    return editor.isFieldEditor && editor.isEditable ? editor : nil;
+}
+
+BOOL LoopPerformEditingKeyEquivalent(NSEvent *event, NSWindow *window) {
+    NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
+        NSEventModifierFlagOption | NSEventModifierFlagControl | NSEventModifierFlagShift);
+    if (modifiers != NSEventModifierFlagCommand) return NO;
+    NSTextView *editor = LoopActiveFieldEditor(window);
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    if (!editor || key.length != 1) return NO;
+    switch ([key characterAtIndex:0]) {
+        case 'a': [editor selectAll:nil]; return YES;
+        case 'c': [editor copy:nil]; return YES;
+        case 'v': [editor paste:nil]; return YES;
+        case 'x': [editor cut:nil]; return YES;
+        case 'z': [editor.undoManager undo]; return YES;
+        default: return NO;
+    }
+}
+
 NSBox *LoopGroup(NSArray<NSStackView *> *rows) {
     NSBox *box = [NSBox new];
     box.boxType = NSBoxCustom;
