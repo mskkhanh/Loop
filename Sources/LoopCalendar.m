@@ -282,6 +282,39 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 - (void)mouseMoved:(NSEvent *)event { [self pointerMoved:event]; }
 @end
 
+// Two digits of the time. A click selects them, so typing replaces the whole number.
+@interface LoopDigitField : LoopTaskField
+@end
+
+@implementation LoopDigitField
+- (void)mouseDown:(NSEvent *)event {
+    [super mouseDown:event];
+    [self.currentEditor selectAll:nil];
+}
+@end
+
+// The save button can be reached with Tab; Enter or Space then presses it.
+@interface LoopSaveButton : LoopCalendarButton
+@property (nonatomic, copy) void (^tab)(BOOL backwards);
+@end
+
+@implementation LoopSaveButton
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)becomeFirstResponder {
+    self.layer.borderColor = LoopAccentColor().CGColor;
+    return YES;
+}
+- (BOOL)resignFirstResponder {
+    self.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.08].CGColor;
+    return YES;
+}
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49) [self performClick:nil];
+    else if (event.keyCode == 48) self.tab((event.modifierFlags & NSEventModifierFlagShift) != 0);
+    else [super keyDown:event];
+}
+@end
+
 @interface LoopEventList : NSView
 @end
 
@@ -369,7 +402,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSScrollView *_list;
     LoopEventList *_document;
     NSLayoutConstraint *_listHeight, *_detailWidth, *_detailHeight;
-    NSTextField *_time, *_title, *_hint;
+    NSTextField *_hour, *_minute, *_title, *_hint;
     NSButton *_back, *_save;
     NSArray<NSDictionary *> *_events, *_shownEvents;
     NSArray<LoopEventRow *> *_rows;
@@ -442,21 +475,25 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     _listHeight.active = YES;
     _listPage = EventPage(@[_list]);
 
-    _time = [self field:@"HH:mm"];
-    _time.font = [NSFont monospacedDigitSystemFontOfSize:LoopLabelSize weight:NSFontWeightRegular];
-    [_time.widthAnchor constraintEqualToConstant:60].active = YES;
+    _hour = [self digitField:@"hh" label:@"Giờ"];
+    _minute = [self digitField:@"mm" label:@"Phút"];
     _title = [self field:@"Tên sự kiện"];
     _back = [self inputButton:@"‹" width:24 action:@selector(showList:)];
     _back.accessibilityLabel = @"Quay lại";
-    _save = [self inputButton:@"Lưu" width:52 action:@selector(saveEvent:)];
+    LoopSaveButton *save = [LoopSaveButton buttonWithTitle:@"Lưu" target:self action:@selector(saveEvent:)];
+    [self styleButton:save width:52];
+    __weak LoopCalendar *calendar = self;
+    save.tab = ^(BOOL backwards) { [calendar focusBesideSave:backwards]; };
+    _save = save;
     _hint = LoopLabel(@"", LoopNoteSize, NSColor.secondaryLabelColor);
     _hint.hidden = YES;
-    NSStackView *row = [NSStackView stackViewWithViews:@[_back, _time, [NSView new], _save]];
+    NSStackView *clock = [NSStackView stackViewWithViews:@[_hour, LoopLabel(@":", LoopLabelSize, NSColor.secondaryLabelColor), _minute]];
+    clock.spacing = 3;
+    NSStackView *row = [NSStackView stackViewWithViews:@[_back, clock, [NSView new], _save]];
     row.spacing = 6;
     row.alignment = NSLayoutAttributeCenterY;
     _form = EventPage(@[_title, row, _hint]);
     _form.spacing = 8;
-    _title.nextKeyView = _time;
     _form.hidden = YES;
 
     _detail = [LoopEventDetail new];
@@ -493,16 +530,32 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 
 - (NSButton *)inputButton:(NSString *)title width:(CGFloat)width action:(SEL)action {
     NSButton *button = [LoopCalendarButton buttonWithTitle:title target:self action:action];
+    [self styleButton:button width:width];
+    return button;
+}
+
+- (void)styleButton:(NSButton *)button width:(CGFloat)width {
     button.bordered = NO;
     button.font = [NSFont systemFontOfSize:LoopLabelSize];
     LoopStyleInput(button);
     [button.widthAnchor constraintEqualToConstant:width].active = YES;
     [button.heightAnchor constraintEqualToConstant:RowHeight].active = YES;
-    return button;
+}
+
+- (NSTextField *)digitField:(NSString *)placeholder label:(NSString *)label {
+    NSTextField *field = [self configureField:[[LoopDigitField alloc] initWithFrame:NSZeroRect] placeholder:placeholder];
+    field.font = [NSFont monospacedDigitSystemFontOfSize:LoopLabelSize weight:NSFontWeightRegular];
+    field.alignment = NSTextAlignmentCenter;
+    field.accessibilityLabel = label;
+    [field.widthAnchor constraintEqualToConstant:34].active = YES;
+    return field;
 }
 
 - (NSTextField *)field:(NSString *)placeholder {
-    NSTextField *field = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
+    return [self configureField:[[LoopTaskField alloc] initWithFrame:NSZeroRect] placeholder:placeholder];
+}
+
+- (NSTextField *)configureField:(NSTextField *)field placeholder:(NSString *)placeholder {
     field.controlSize = NSControlSizeSmall;
     field.font = [NSFont systemFontOfSize:LoopLabelSize];
     LoopStyleInput(field);
@@ -521,6 +574,50 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 - (BOOL)control:(NSControl *)control textShouldBeginEditing:(NSText *)editor {
     if ([editor isKindOfClass:NSTextView.class]) ((NSTextView *)editor).allowsUndo = YES;
     return YES;
+}
+
+#pragma mark Time fields
+
+- (BOOL)isTimeField:(id)control { return control == _hour || control == _minute; }
+
+- (void)controlTextDidChange:(NSNotification *)notification {
+    NSTextView *editor = notification.userInfo[@"NSFieldEditor"];
+    if (![self isTimeField:notification.object] || editor.hasMarkedText) return;
+    NSMutableString *digits = [NSMutableString string];
+    for (NSUInteger i = 0; i < editor.string.length && digits.length < 2; i++) {
+        unichar c = [editor.string characterAtIndex:i];
+        if (c >= '0' && c <= '9') [digits appendFormat:@"%C", c];
+    }
+    if (![digits isEqualToString:editor.string]) editor.string = digits;
+}
+
+// "8" reads as 08; minutes left empty read as 00.
+- (void)controlTextDidEndEditing:(NSNotification *)notification {
+    NSTextField *field = notification.object;
+    if (![self isTimeField:field]) return;
+    if (field.stringValue.length == 1) field.stringValue = [@"0" stringByAppendingString:field.stringValue];
+    else if (!field.stringValue.length && field == _minute) field.stringValue = @"00";
+}
+
+- (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
+    BOOL forwards = command == @selector(insertTab:);
+    if (forwards || command == @selector(insertBacktab:)) {
+        NSArray<NSView *> *order = @[_title, _hour, _minute, _save];
+        NSUInteger index = [order indexOfObject:control];
+        if (index == NSNotFound) return NO;
+        [control.window makeFirstResponder:order[(index + (forwards ? 1 : order.count - 1)) % order.count]];
+        return YES;
+    }
+    NSInteger step = command == @selector(moveUp:) ? 1 : command == @selector(moveDown:) ? -1 : 0;
+    if (!step || ![self isTimeField:control]) return NO;
+    NSInteger count = control == _hour ? 24 : 60;
+    textView.string = [NSString stringWithFormat:@"%02ld", (long)((textView.string.integerValue + step + count) % count)];
+    [textView selectAll:nil];
+    return YES;
+}
+
+- (void)focusBesideSave:(BOOL)backwards {
+    [_save.window makeFirstResponder:backwards ? _minute : _title];
 }
 
 - (void)select:(NSString *)day relativeTo:(NSRect)rect addEvent:(BOOL)addEvent {
@@ -855,7 +952,9 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     _back.hidden = !_month.marks[_month.selectedDay];
     _editingID = event[@"id"];
     NSInteger hour = [Calendar() component:NSCalendarUnitHour fromDate:NSDate.date];
-    _time.stringValue = event[@"time"] ?: [NSString stringWithFormat:@"%02ld:00", (long)((hour + 1) % 24)];
+    NSArray<NSString *> *parts = [event[@"time"] componentsSeparatedByString:@":"];
+    _hour.stringValue = parts.count == 2 ? parts[0] : [NSString stringWithFormat:@"%02ld", (long)((hour + 1) % 24)];
+    _minute.stringValue = parts.count == 2 ? parts[1] : @"00";
     _title.stringValue = event[@"title"] ?: @"";
     _save.enabled = !_submitted;
     _hint.hidden = YES;
@@ -866,7 +965,8 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 }
 
 - (NSArray<NSString *> *)formValues {
-    return @[((LoopTaskField *)_time).typedText, ((LoopTaskField *)_title).typedText];
+    return @[((LoopTaskField *)_hour).typedText, ((LoopTaskField *)_minute).typedText,
+             ((LoopTaskField *)_title).typedText];
 }
 
 - (void)showHint:(NSString *)hint {
@@ -880,18 +980,27 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     // Take what is on screen, then finish editing and keep exactly that in the fields.
     NSTextView *editor = LoopActiveFieldEditor(_detail.window);
     if (editor.hasMarkedText) [editor unmarkText];
-    NSArray<NSString *> *values = [self formValues];
-    NSString *time = values[0], *title = values[1];
+    NSArray<NSString *> *typed = [self formValues];
     [_detail.window makeFirstResponder:_detail];
-    _time.stringValue = time;
+    NSString *hour = typed[0], *minute = typed[1].length ? typed[1] : @"00", *title = typed[2];
+    BOOL hourValid = hour.length && hour.integerValue >= 0 && hour.integerValue <= 23;
+    BOOL minuteValid = minute.integerValue >= 0 && minute.integerValue <= 59;
+    if (hourValid) hour = [NSString stringWithFormat:@"%02ld", (long)hour.integerValue];
+    if (minuteValid) minute = [NSString stringWithFormat:@"%02ld", (long)minute.integerValue];
+    _hour.stringValue = hour;
+    _minute.stringValue = minute;
     _title.stringValue = title;
+    NSArray<NSString *> *values = @[hour, minute, title];
+    NSString *time = [NSString stringWithFormat:@"%@:%@", hour, minute];
     NSString *hint = nil;
-    if (!LoopEventDate(_month.selectedDay, time)) hint = @"Nhập giờ theo dạng HH:mm.";
+    NSTextField *wrong = _title;
+    if (!hourValid) { hint = @"Giờ từ 00 đến 23."; wrong = _hour; }
+    else if (!minuteValid) { hint = @"Phút từ 00 đến 59."; wrong = _minute; }
     else if (![title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) hint = @"Nhập tên sự kiện.";
     else if (!_editingID && _events.count >= 200) hint = @"Chỉ lưu tối đa 200 sự kiện.";
     [self showHint:hint];
     if (hint) {
-        [_detail.window makeFirstResponder:LoopEventDate(_month.selectedDay, time) ? _title : _time];
+        [_detail.window makeFirstResponder:wrong];
         return;
     }
     _submitted = values;
