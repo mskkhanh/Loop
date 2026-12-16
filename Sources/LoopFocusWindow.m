@@ -65,40 +65,6 @@ static NSString *FormatCompact(double seconds) {
 
 @end
 
-// A borderless text field draws its text at the top. This cell centres the text and the caret vertically.
-@interface LoopTaskCell : NSTextFieldCell
-@end
-
-@implementation LoopTaskCell
-- (NSRect)centered:(NSRect)rect {
-    CGFloat height = ceil([[NSLayoutManager new] defaultLineHeightForFont:self.font ?: [NSFont systemFontOfSize:13]]);
-    CGFloat extra = NSHeight(rect) - height;
-    if (extra > 0) {
-        rect.origin.y += floor(extra / 2);
-        rect.size.height = height;
-    }
-    return rect;
-}
-
-- (NSRect)drawingRectForBounds:(NSRect)rect { return [self centered:[super drawingRectForBounds:rect]]; }
-
-- (void)selectWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate
-                  start:(NSInteger)start length:(NSInteger)length {
-    [super selectWithFrame:[self centered:rect] inView:view editor:editor delegate:delegate start:start length:length];
-}
-
-- (void)editWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate event:(NSEvent *)event {
-    [super editWithFrame:[self centered:rect] inView:view editor:editor delegate:delegate event:event];
-}
-@end
-
-@interface LoopTaskField : NSTextField
-@end
-
-@implementation LoopTaskField
-+ (Class)cellClass { return LoopTaskCell.class; }
-@end
-
 @interface LoopFocusContent : NSView
 @end
 
@@ -130,7 +96,7 @@ static NSString *FormatCompact(double seconds) {
 }
 @end
 
-@interface LoopFocusWindow () <NSComboBoxDelegate>
+@interface LoopFocusWindow () <NSTextFieldDelegate>
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, strong) NSStackView *content;
@@ -144,10 +110,10 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) NSStackView *settingsPanel;
 @property (nonatomic, strong) NSStackView *appsPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
-@property (nonatomic, strong) NSComboBox *workField;
+@property (nonatomic, strong) NSTextField *workField;
 @property (nonatomic) NSInteger workMinutes;
-@property (nonatomic, strong) NSComboBox *breakField;
-@property (nonatomic) BOOL comboListOpen;
+@property (nonatomic, strong) NSTextField *breakField;
+@property (nonatomic) BOOL minutesMenuOpen;
 @property (nonatomic, strong) NSOpenPanel *appPicker;
 @property (nonatomic, strong) NSSwitch *pillTask;
 @property (nonatomic, strong) NSSwitch *pillClock;
@@ -189,10 +155,6 @@ static NSString *FormatCompact(double seconds) {
 
     // What this period is for.
     _taskField = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
-    _taskField.editable = YES;
-    _taskField.selectable = YES;
-    ((NSTextFieldCell *)_taskField.cell).usesSingleLineMode = YES;
-    ((NSTextFieldCell *)_taskField.cell).scrollable = YES;
     _taskField.placeholderString = @"Việc đang tập trung";
     LoopStyleInput(_taskField);
     _taskField.alignment = NSTextAlignmentCenter;
@@ -252,10 +214,13 @@ static NSString *FormatCompact(double seconds) {
     _statsPanel.hidden = YES;
 
     _calendar = [[LoopCalendar alloc] initWithSend:send];
+    __weak LoopFocusWindow *weakSelf = self;
+    _calendar.heightChanged = ^{ [weakSelf fit]; };
     _content = [NSStackView stackViewWithViews:@[tabsRow, _taskField, _calendar, _settingsPanel, _appsPanel, _statsPanel, _message]];
     _content.orientation = NSUserInterfaceLayoutOrientationVertical;
     _content.alignment = NSLayoutAttributeLeading;
     _content.spacing = 8;
+    [_content setCustomSpacing:4 afterView:_calendar];
     _content.translatesAutoresizingMaskIntoConstraints = NO;
     _scroll = [[NSScrollView alloc] initWithFrame:window.contentView.bounds];
     _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -299,42 +264,71 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
-    return NSEvent.pressedMouseButtons || self.appPicker || self.comboListOpen || LoopActiveFieldEditor(self.window) ||
+    return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenuOpen || LoopActiveFieldEditor(self.window) ||
         [self.calendar preventsPointerCloseAtPoint:point];
 }
 
 #pragma mark Layout
 
-- (NSComboBox *)minutesField:(NSString *)name presets:(NSArray<NSNumber *> *)presets {
-    NSComboBox *field = [NSComboBox new];
-    field.completes = NO;
-    field.alignment = NSTextAlignmentRight;
-    field.numberOfVisibleItems = (NSInteger)presets.count;
+- (NSView *)minutesInput:(NSString *)name work:(BOOL)work {
+    NSTextField *field = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
+    field.alignment = NSTextAlignmentCenter;
+    field.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
     field.delegate = self;
     field.target = self;
     field.action = @selector(minutesCommitted:);
+    field.cell.sendsActionOnEndEditing = YES;
     field.accessibilityLabel = name;
-    for (NSNumber *minutes in presets) [field addItemWithObjectValue:minutes.stringValue];
-    [field.widthAnchor constraintEqualToConstant:64].active = YES;
-    return field;
+    if (work) _workField = field;
+    else _breakField = field;
+
+    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:8
+        weight:NSFontWeightMedium scale:NSImageSymbolScaleSmall];
+    NSImage *chevron = [[NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:nil]
+        imageWithSymbolConfiguration:configuration];
+    NSButton *button = [NSButton buttonWithImage:chevron target:self action:@selector(showMinutePresets:)];
+    button.bordered = NO;
+    button.focusRingType = NSFocusRingTypeNone;
+    button.contentTintColor = NSColor.tertiaryLabelColor;
+    button.accessibilityLabel = [name stringByAppendingString:@", chọn số phút"];
+    button.tag = work;
+
+    NSStackView *input = [NSStackView stackViewWithViews:@[field, button]];
+    input.spacing = 0;
+    input.distribution = NSStackViewDistributionFill;
+    LoopStyleInput(input);
+    [NSLayoutConstraint activateConstraints:@[
+        [field.widthAnchor constraintEqualToConstant:42],
+        [field.heightAnchor constraintEqualToConstant:24],
+        [button.widthAnchor constraintEqualToConstant:18],
+        [button.heightAnchor constraintEqualToAnchor:field.heightAnchor],
+    ]];
+    return input;
+}
+
+- (NSStackView *)settingsRow:(NSArray<NSView *> *)left right:(NSArray<NSView *> *)right {
+    NSStackView *row = [NSStackView new];
+    row.distribution = NSStackViewDistributionFillEqually;
+    row.spacing = 16;
+    for (NSArray<NSView *> *views in @[left, right]) {
+        NSStackView *column = [NSStackView stackViewWithViews:[views arrayByAddingObject:[NSView new]]];
+        column.distribution = NSStackViewDistributionFill;
+        column.spacing = 6;
+        [row addArrangedSubview:column];
+    }
+    return row;
 }
 
 - (NSStackView *)buildSettings {
-    _workField = [self minutesField:@"Tập trung" presets:WorkPresets()];
-    _breakField = [self minutesField:@"Nghỉ" presets:BreakPresets()];
+    NSView *work = [self minutesInput:@"Tập trung" work:YES];
+    NSView *rest = [self minutesInput:@"Nghỉ" work:NO];
     _pillTask = [self pillSwitch:@"Show task"];
     _pillClock = [self pillSwitch:@"Show time"];
-    NSStackView *durations = [NSStackView stackViewWithViews:@[
-        LoopHeading(@"Tập trung"), _workField, LoopHeading(@"Nghỉ"), _breakField,
-    ]];
-    NSStackView *switches = [NSStackView stackViewWithViews:@[
-        LoopHeading(_pillTask.accessibilityLabel), _pillTask, LoopHeading(_pillClock.accessibilityLabel), _pillClock,
-    ]];
-    [durations setCustomSpacing:16 afterView:_workField];
-    [switches setCustomSpacing:16 afterView:_pillTask];
-    NSStackView *panel = [NSStackView stackViewWithViews:@[durations, switches]];
-    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
-    panel.alignment = NSLayoutAttributeLeading;
+    NSStackView *durations = [self settingsRow:@[LoopHeading(@"Tập trung"), work]
+                                        right:@[LoopHeading(@"Nghỉ"), rest]];
+    NSStackView *switches = [self settingsRow:@[LoopHeading(_pillTask.accessibilityLabel), _pillTask]
+                                       right:@[LoopHeading(_pillClock.accessibilityLabel), _pillClock]];
+    NSStackView *panel = LoopPlainGroup(@[durations, switches]);
     panel.spacing = 6;
     return panel;
 }
@@ -553,8 +547,32 @@ static NSString *FormatCompact(double seconds) {
     [self fit];
 }
 
-// A typed or chosen time. Anything that is not a number goes back to the old value.
-- (void)minutesCommitted:(NSComboBox *)sender {
+- (void)showMinutePresets:(NSButton *)sender {
+    BOOL work = sender.tag != 0;
+    NSTextField *field = work ? self.workField : self.breakField;
+    NSInteger current = work ? self.workMinutes : self.breakMinutes;
+    NSMenu *menu = [NSMenu new];
+    for (NSNumber *minutes in work ? WorkPresets() : BreakPresets()) {
+        NSMenuItem *item = [menu addItemWithTitle:minutes.stringValue action:@selector(chooseMinutePreset:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = field;
+        item.state = minutes.integerValue == current ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    CGFloat bottom = field.isFlipped ? NSMaxY(field.bounds) : NSMinY(field.bounds);
+    self.minutesMenuOpen = YES;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(field.bounds), bottom) inView:field];
+    self.minutesMenuOpen = NO;
+}
+
+- (void)chooseMinutePreset:(NSMenuItem *)item {
+    NSTextField *field = item.representedObject;
+    [field abortEditing];
+    field.stringValue = item.title;
+    [self minutesCommitted:field];
+}
+
+// A missing positive value leaves the previous duration in place.
+- (void)minutesCommitted:(NSTextField *)sender {
     BOOL work = sender == self.workField;
     NSInteger minutes = sender.stringValue.integerValue;
     if (minutes >= 1) {
@@ -562,7 +580,7 @@ static NSString *FormatCompact(double seconds) {
         if (work) self.workMinutes = minutes;
         else self.breakMinutes = minutes;
     }
-    [self showMinutes];
+    sender.stringValue = @(work ? self.workMinutes : self.breakMinutes).stringValue;
     self.send(@{@"command": @"focusMinutes", @"work": @(self.workMinutes), @"break": @(self.breakMinutes)});
 }
 
@@ -575,22 +593,13 @@ static NSString *FormatCompact(double seconds) {
     return YES;
 }
 
-- (void)comboBoxWillPopUp:(NSNotification *)notification { self.comboListOpen = YES; }
-- (void)comboBoxWillDismiss:(NSNotification *)notification { self.comboListOpen = NO; }
-
-// Let the combo box dismiss its list first. Esc in an editor closes the window.
+// The preset menu handles Esc while tracking. Esc in an editor closes the window.
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
-    if (!self.comboListOpen && command == @selector(cancelOperation:)) {
+    if (!self.minutesMenuOpen && command == @selector(cancelOperation:)) {
         [self.window close];
         return YES;
     }
     return NO;
-}
-
-- (void)controlTextDidEndEditing:(NSNotification *)notification {
-    if (notification.object == self.workField || notification.object == self.breakField) {
-        [self minutesCommitted:notification.object];
-    }
 }
 
 - (void)removeApp:(NSButton *)sender {

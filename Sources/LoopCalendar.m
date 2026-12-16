@@ -3,7 +3,7 @@
 #import "LoopLayout.h"
 
 static const CGFloat HeaderHeight = 24, WeekdayHeight = 16, DayHeight = 20, EventHeight = 23;
-static const CGFloat PopoverWidth = 288, PopoverPadding = 10;
+static const CGFloat PopoverWidth = 270, PopoverPadding = 12, InputHeight = 26;
 
 static NSCalendar *Calendar(void) {
     NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
@@ -20,6 +20,7 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 @property (nonatomic, copy) NSString *selectedDay;
 @property (nonatomic, copy) NSSet<NSString *> *markedDays;
 @property (nonatomic, copy) void (^selectDay)(NSString *, NSRect);
+- (CGFloat)monthHeight;
 - (BOOL)handleClickAtPoint:(NSPoint)point;
 @end
 
@@ -46,6 +47,11 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     return [Calendar() rangeOfUnit:NSCalendarUnitDay inUnit:NSCalendarUnitMonth forDate:self.month].length;
 }
 
+- (CGFloat)monthHeight {
+    NSUInteger weeks = (self.firstColumn + self.dayCount + 6) / 7;
+    return HeaderHeight + WeekdayHeight + weeks * DayHeight;
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     NSCalendar *calendar = Calendar();
     NSDateComponents *month = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:self.month];
@@ -57,7 +63,8 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     NSDictionary *normal = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular],
                              NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: center};
     NSMutableDictionary *current = [normal mutableCopy];
-    current[NSForegroundColorAttributeName] = [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];
+    NSColor *todayColor = [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];
+    current[NSForegroundColorAttributeName] = todayColor;
     NSDictionary *muted = @{NSFontAttributeName: [NSFont systemFontOfSize:10],
                             NSForegroundColorAttributeName: NSColor.secondaryLabelColor, NSParagraphStyleAttributeName: center};
     CGFloat width = NSWidth(self.bounds), column = width / 7;
@@ -74,14 +81,15 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
         NSInteger slot = first + day - 1;
         CGFloat x = (slot % 7) * column, y = HeaderHeight + WeekdayHeight + (slot / 7) * DayHeight;
         NSString *key = DateKey(month, day);
+        BOOL isToday = [todayKey isEqual:key];
         if ([self.selectedDay isEqual:key]) {
             [[NSColor colorWithWhite:1 alpha:0.1] setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + column / 2 - 9, y, 18, 18)] fill];
         }
         [[NSString stringWithFormat:@"%ld", (long)day] drawInRect:NSMakeRect(x, y + 1, column, DayHeight - 1)
-                                                   withAttributes:[todayKey isEqual:key] ? current : normal];
+                                                   withAttributes:isToday ? current : normal];
         if ([self.markedDays containsObject:key]) {
-            [NSColor.secondaryLabelColor setFill];
+            [(isToday ? todayColor : NSColor.secondaryLabelColor) setFill];
             [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + column / 2 - 1.5, y + 15, 3, 3)] fill];
         }
     }
@@ -123,11 +131,20 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 - (BOOL)isFlipped { return YES; }
 @end
 
-@interface LoopEventDetail : NSStackView
+@interface LoopEventDetail : NSView
 @end
 
 @implementation LoopEventDetail
 - (BOOL)acceptsFirstResponder { return YES; }
+@end
+
+@interface LoopEventRemoveButton : NSButton
+@end
+
+@implementation LoopEventRemoveButton
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsMake(0, 0, 0, 0); }
+- (void)mouseEntered:(NSEvent *)event { self.contentTintColor = NSColor.secondaryLabelColor; }
+- (void)mouseExited:(NSEvent *)event { self.contentTintColor = NSColor.tertiaryLabelColor; }
 @end
 
 @interface LoopCalendar () <NSPopoverDelegate, NSTextFieldDelegate>
@@ -135,9 +152,11 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 
 @implementation LoopCalendar {
     LoopMonthView *_month;
+    NSLayoutConstraint *_monthHeight;
     NSPopover *_popover;
     id _popoverMonitor, _outsideMonitor;
-    NSStackView *_detail;
+    NSView *_detail;
+    NSStackView *_form;
     NSScrollView *_list;
     NSLayoutConstraint *_listHeight;
     NSTextField *_time, *_title, *_notes, *_hint;
@@ -164,9 +183,10 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     __weak LoopCalendar *weakSelf = self;
     _month.selectDay = ^(NSString *day, NSRect rect) { [weakSelf select:day relativeTo:rect]; };
     [self addArrangedSubview:_month];
+    _monthHeight = [_month.heightAnchor constraintEqualToConstant:_month.monthHeight];
     [NSLayoutConstraint activateConstraints:@[
         [_month.widthAnchor constraintEqualToAnchor:self.widthAnchor],
-        [_month.heightAnchor constraintEqualToConstant:HeaderHeight + WeekdayHeight + 6 * DayHeight],
+        _monthHeight,
     ]];
     return self;
 }
@@ -183,6 +203,7 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 - (void)buildPopover {
     _popover = [NSPopover new];
     _popover.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    if (@available(macOS 14.0, *)) _popover.hasFullSizeContent = YES;
     _popover.behavior = NSPopoverBehaviorTransient;
     _popover.animates = NO;
     _popover.delegate = self;
@@ -197,30 +218,45 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     _listHeight.active = YES;
 
     _time = [self field:@"HH:mm"];
-    _time.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
-    [_time.widthAnchor constraintEqualToConstant:52].active = YES;
+    _time.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+    [_time.widthAnchor constraintEqualToConstant:60].active = YES;
     _title = [self field:@"Tên sự kiện"];
     [_title setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
     _notes = [self field:@"Ghi chú"];
     _add = [NSButton buttonWithTitle:@"Thêm" target:self action:@selector(addEvent:)];
-    _add.controlSize = NSControlSizeSmall;
+    _add.bordered = NO;
+    _add.font = [NSFont systemFontOfSize:12];
+    LoopStyleInput(_add);
     _hint = [NSTextField labelWithString:@""];
     _hint.font = [NSFont systemFontOfSize:11];
     _hint.textColor = NSColor.secondaryLabelColor;
     _hint.hidden = YES;
     NSStackView *row = [NSStackView stackViewWithViews:@[_time, _title, _add]];
     row.spacing = 6;
+    row.alignment = NSLayoutAttributeCenterY;
+    row.distribution = NSStackViewDistributionFill;
+    _form = [NSStackView stackViewWithViews:@[_list, row, _notes, _hint]];
+    _form.orientation = NSUserInterfaceLayoutOrientationVertical;
+    _form.alignment = NSLayoutAttributeLeading;
+    _form.distribution = NSStackViewDistributionFill;
+    _form.spacing = 8;
+    [_form setCustomSpacing:10 afterView:_list];
+
     _detail = [LoopEventDetail new];
-    _detail.orientation = NSUserInterfaceLayoutOrientationVertical;
-    _detail.alignment = NSLayoutAttributeLeading;
-    _detail.spacing = 6;
-    _detail.edgeInsets = NSEdgeInsetsMake(PopoverPadding, PopoverPadding, PopoverPadding, PopoverPadding);
-    for (NSView *view in @[_list, row, _notes, _hint]) [_detail addArrangedSubview:view];
-    CGFloat width = PopoverWidth - 2 * PopoverPadding;
+    _detail.wantsLayer = YES;
+    _detail.layer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:1].CGColor;
+    [_detail addSubview:_form];
+    NSLayoutGuide *area = _detail.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [_list.widthAnchor constraintEqualToConstant:width],
-        [row.widthAnchor constraintEqualToConstant:width],
-        [_notes.widthAnchor constraintEqualToConstant:width],
+        [_form.leadingAnchor constraintEqualToAnchor:area.leadingAnchor constant:PopoverPadding],
+        [_form.trailingAnchor constraintEqualToAnchor:area.trailingAnchor constant:-PopoverPadding],
+        [_form.topAnchor constraintEqualToAnchor:area.topAnchor constant:PopoverPadding],
+        [_form.bottomAnchor constraintEqualToAnchor:area.bottomAnchor constant:-PopoverPadding],
+        [_list.widthAnchor constraintEqualToAnchor:_form.widthAnchor],
+        [row.widthAnchor constraintEqualToAnchor:_form.widthAnchor],
+        [_notes.widthAnchor constraintEqualToAnchor:_form.widthAnchor],
+        [_add.widthAnchor constraintEqualToConstant:52],
+        [_add.heightAnchor constraintEqualToConstant:InputHeight],
     ]];
     NSViewController *controller = [NSViewController new];
     controller.view = _detail;
@@ -228,9 +264,9 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 }
 
 - (NSTextField *)field:(NSString *)placeholder {
-    NSTextField *field = [NSTextField textFieldWithString:@""];
+    NSTextField *field = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
     field.controlSize = NSControlSizeSmall;
-    field.font = [NSFont systemFontOfSize:11];
+    field.font = [NSFont systemFontOfSize:12];
     LoopStyleInput(field);
     field.placeholderString = placeholder;
     field.accessibilityLabel = placeholder;
@@ -238,8 +274,8 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     field.target = self;
     field.action = @selector(addEvent:);
     field.cell.sendsActionOnEndEditing = NO;
-    [(NSTextFieldCell *)field.cell setUsesSingleLineMode:YES];
     field.lineBreakMode = NSLineBreakByClipping;
+    [field.heightAnchor constraintEqualToConstant:InputHeight].active = YES;
     [field setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     return field;
 }
@@ -252,6 +288,11 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 - (void)select:(NSString *)day relativeTo:(NSRect)rect {
     if (!day.length || [_month.selectedDay isEqual:day]) {
         [_popover close];
+        CGFloat height = _month.monthHeight;
+        if (height != _monthHeight.constant) {
+            _monthHeight.constant = height;
+            if (self.heightChanged) self.heightChanged();
+        }
         return;
     }
     if (!_popover) [self buildPopover];
@@ -274,7 +315,8 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 }
 
 - (void)fitPopover {
-    _popover.contentSize = NSMakeSize(PopoverWidth, ceil(_detail.fittingSize.height));
+    // The content size excludes the arrow, even when the background extends into it.
+    _popover.contentSize = NSMakeSize(PopoverWidth, ceil(_form.fittingSize.height) + 2 * PopoverPadding);
 }
 
 - (void)popoverDidShow:(NSNotification *)notification {
@@ -382,21 +424,34 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     rows.orientation = NSUserInterfaceLayoutOrientationVertical;
     rows.alignment = NSLayoutAttributeLeading;
     rows.spacing = 0;
-    rows.autoresizingMask = NSViewWidthSizable;
+    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:10
+        weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
+    NSImage *closeImage = [[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:nil]
+        imageWithSymbolConfiguration:configuration];
     for (NSDictionary *event in events) {
-        NSTextField *label = [NSTextField labelWithString:[NSString stringWithFormat:@"%@  %@", event[@"time"], event[@"title"]]];
-        label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
-        label.lineBreakMode = NSLineBreakByTruncatingTail;
-        label.toolTip = event[@"notes"];
-        [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-        NSButton *remove = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark" accessibilityDescription:nil]
-                                             target:self action:@selector(deleteEvent:)];
+        NSTextField *time = [NSTextField labelWithString:event[@"time"]];
+        time.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+        time.textColor = NSColor.secondaryLabelColor;
+        NSTextField *title = [NSTextField labelWithString:event[@"title"]];
+        title.font = [NSFont systemFontOfSize:11];
+        title.textColor = NSColor.labelColor;
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+        time.toolTip = title.toolTip = event[@"notes"];
+        [title setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [title setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        LoopEventRemoveButton *remove = [LoopEventRemoveButton buttonWithImage:closeImage target:self action:@selector(deleteEvent:)];
         remove.bordered = NO;
+        remove.contentTintColor = NSColor.tertiaryLabelColor;
         remove.identifier = event[@"id"];
         remove.accessibilityLabel = [@"Xoá " stringByAppendingString:event[@"title"]];
-        [remove.widthAnchor constraintEqualToConstant:22].active = YES;
-        NSStackView *row = [NSStackView stackViewWithViews:@[label, remove]];
+        [remove addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveAlways owner:remove userInfo:nil]];
+        [remove.widthAnchor constraintEqualToConstant:18].active = YES;
+        [remove.heightAnchor constraintEqualToConstant:20].active = YES;
+        NSStackView *row = [NSStackView stackViewWithViews:@[time, title, remove]];
+        row.spacing = 6;
         row.alignment = NSLayoutAttributeCenterY;
+        row.distribution = NSStackViewDistributionFill;
         [rows addArrangedSubview:row];
         [row.widthAnchor constraintEqualToAnchor:rows.widthAnchor constant:_list.hasVerticalScroller ? -10 : 0].active = YES;
         [row.heightAnchor constraintEqualToConstant:EventHeight].active = YES;

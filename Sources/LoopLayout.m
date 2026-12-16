@@ -1,5 +1,59 @@
 #import "LoopLayout.h"
 
+static const CGFloat InputBackgroundWhite = 0.13;
+
+@interface LoopTaskCell : NSTextFieldCell
+@end
+
+@implementation LoopTaskCell
+- (NSRect)textRect:(NSRect)rect {
+    // AppKit adds 2 points of horizontal text padding inside a borderless cell.
+    rect = NSInsetRect(rect, 8 - 2, 0);
+    CGFloat height = ceil([[NSLayoutManager new] defaultLineHeightForFont:self.font ?: [NSFont systemFontOfSize:13]]);
+    CGFloat extra = NSHeight(rect) - height;
+    if (extra > 0) {
+        rect.origin.y += floor(extra / 2);
+        rect.size.height = height;
+    }
+    return rect;
+}
+
+- (NSRect)drawingRectForBounds:(NSRect)rect {
+    return [self textRect:[super drawingRectForBounds:rect]];
+}
+
+- (void)selectWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate
+                  start:(NSInteger)start length:(NSInteger)length {
+    [super selectWithFrame:[self textRect:rect] inView:view editor:editor delegate:delegate start:start length:length];
+}
+
+- (void)editWithFrame:(NSRect)rect inView:(NSView *)view editor:(NSText *)editor delegate:(id)delegate event:(NSEvent *)event {
+    [super editWithFrame:[self textRect:rect] inView:view editor:editor delegate:delegate event:event];
+}
+@end
+
+@implementation LoopTaskField
++ (Class)cellClass { return LoopTaskCell.class; }
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.editable = YES;
+        self.selectable = YES;
+        self.bordered = NO;
+        self.bezeled = NO;
+        self.drawsBackground = NO;
+        self.focusRingType = NSFocusRingTypeNone;
+        NSTextFieldCell *cell = (NSTextFieldCell *)self.cell;
+        cell.usesSingleLineMode = YES;
+        cell.scrollable = YES;
+    }
+    return self;
+}
+
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsMake(0, 0, 0, 0); }
+@end
+
 NSTextField *LoopHeading(NSString *name) {
     NSTextField *label = [NSTextField labelWithString:name];
     label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
@@ -7,14 +61,12 @@ NSTextField *LoopHeading(NSString *name) {
     return label;
 }
 
-void LoopStyleInput(NSTextField *field) {
-    field.bordered = NO;
-    field.bezeled = NO;
-    field.drawsBackground = NO;
-    field.focusRingType = NSFocusRingTypeNone;
-    field.wantsLayer = YES;
-    field.layer.cornerRadius = 6;
-    field.layer.backgroundColor = NSColor.blackColor.CGColor;
+void LoopStyleInput(NSView *view) {
+    view.wantsLayer = YES;
+    view.layer.cornerRadius = 7;
+    view.layer.backgroundColor = [NSColor colorWithWhite:InputBackgroundWhite alpha:1].CGColor;
+    view.layer.borderWidth = 0.5;
+    view.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.08].CGColor;
 }
 
 NSTextView *LoopActiveFieldEditor(NSWindow *window) {

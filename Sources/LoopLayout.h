@@ -2,9 +2,12 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@interface LoopTaskField : NSTextField
+@end
+
 // Shared pieces of the dark settings-style windows: a small heading, a rounded group of rows and a row.
 NSTextField *LoopHeading(NSString *name);
-void LoopStyleInput(NSTextField *field);
+void LoopStyleInput(NSView *view);
 NSTextView *_Nullable LoopActiveFieldEditor(NSWindow *window);
 BOOL LoopPerformEditingKeyEquivalent(NSEvent *event, NSWindow *window);
 NSBox *LoopGroup(NSArray<NSStackView *> *rows);
