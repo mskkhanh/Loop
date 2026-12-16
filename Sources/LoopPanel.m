@@ -514,7 +514,7 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     if ([self containsPointer:point]) {
         self.pointerWasInside = YES;
     } else if (self.pointerWasInside && ![focus preventsPointerCloseAtPoint:point] && !LoopScreenshotInProgress()) {
-        [focus.window close];
+        [focus closeFromPointer];
     }
 }
 

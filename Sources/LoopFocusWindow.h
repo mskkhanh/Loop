@@ -23,6 +23,8 @@ typedef NS_ENUM(NSInteger, LoopFocusTab) {
 // The music button on screen. The track list opens beside it.
 - (NSRect)musicButtonRect;
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point;
+// Closes; while the task is being typed it saves it and starts the timer, as Enter does.
+- (void)closeFromPointer;
 - (void)showTab:(LoopFocusTab)tab atAnchor:(NSRect)anchor;
 @end
 

@@ -428,7 +428,8 @@ static NSString *FormatCompact(double seconds) {
 
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
     return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenu || self.editingMinutes ||
-        LoopActiveFieldEditor(self.window) || [self.calendar preventsPointerCloseAtPoint:point];
+        // Typing the task does not hold the window: leaving it counts as Enter.
+        (LoopActiveFieldEditor(self.window) && !self.taskField.currentEditor) || [self.calendar preventsPointerCloseAtPoint:point];
 }
 
 #pragma mark Layout
@@ -699,6 +700,16 @@ static NSString *FormatCompact(double seconds) {
     NSString *phase = self.state[@"phase"] ?: @"idle";
     if ([phase isEqual:@"idle"] || [self.state[@"paused"] boolValue]) self.send(@{@"command": @"focusToggle"});
     [self.window close];
+}
+
+- (void)closeFromPointer {
+    if (!self.taskField.currentEditor) {
+        [self.window close];
+        return;
+    }
+    // Ending the edit first takes in text an input method is still composing, and saves it.
+    [self.window makeFirstResponder:self.window.initialFirstResponder];
+    [self taskEntered];
 }
 
 - (void)tabClicked:(NSButton *)sender {

@@ -37,7 +37,7 @@ Mục **Tự động tắt** có bảy công tắc. Rê chuột lên từng mụ
 
 Mở lại **Loop.app** khi Loop đang chạy để hiện Pomodoro, kể cả khi chưa chạy phiên. Cửa sổ nằm ngay dưới đồng hồ nổi hoặc chuyển lên trên nếu thiếu chỗ. Khi đồng hồ ẩn, cửa sổ nằm dưới notch hoặc thanh menu trên màn hình có chuột. Khi đồng hồ đang hiện, bạn có thể rê chuột vào hoặc bấm chuột trái hay phải lên đồng hồ để mở cửa sổ. Rê chuột chỉ mở khi bạn không giữ nút chuột và không đang chụp màn hình. Khởi chạy Loop với đối số `--show-panel` mở cả Pomodoro và panel nhạc.
 
-Sau khi chuột đã vào đồng hồ, cửa sổ hoặc khe giữa hai phần, đưa chuột ra ngoài vùng đó để đóng. Cửa sổ giữ mở khi đang nhập liệu, mở khung sự kiện, mở menu thời lượng hoặc ô **Khác…**, chọn app hoặc giữ nút chuột để kéo. Bấm lại vào đồng hồ để đóng. Nếu vừa mở bằng cách rê chuột, lần bấm trong khoảng 0,6 giây đầu giữ cửa sổ mở. Khi cửa sổ đã đóng, rê chuột ra khỏi đồng hồ rồi quay lại để mở lại.
+Sau khi chuột đã vào đồng hồ, cửa sổ hoặc khe giữa hai phần, đưa chuột ra ngoài vùng đó để đóng. Đang gõ trong ô việc mà đưa chuột ra ngoài thì giống như bấm **Enter**: lưu việc, bắt đầu hoặc tiếp tục đếm rồi đóng cửa sổ. Ngoài ô đó, cửa sổ giữ mở khi đang nhập liệu, mở khung sự kiện, mở menu thời lượng hoặc ô **Khác…**, chọn app hoặc giữ nút chuột để kéo. Bấm lại vào đồng hồ để đóng. Nếu vừa mở bằng cách rê chuột, lần bấm trong khoảng 0,6 giây đầu giữ cửa sổ mở. Khi cửa sổ đã đóng, rê chuột ra khỏi đồng hồ rồi quay lại để mở lại.
 
 Trong lúc đồng hồ nổi đang hiện, Loop Menu giữ sẵn cửa sổ Pomodoro ở chế độ ẩn. Khi đóng cửa sổ, Loop giữ chữ trong ô việc và trở về tab **Đồng hồ**. Khi dừng phiên, helper thoát sau khi cửa sổ đóng.
 
