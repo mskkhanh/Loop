@@ -515,6 +515,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, strong, nullable) id monitor;
 @property (nonatomic, strong, nullable) NSTimer *pointerTimer;
 @property (nonatomic) BOOL pointerWasInside;
+@property (nonatomic, strong) NSNumber *focusPresentation;
 @end
 
 @implementation LoopPanelApp
@@ -527,18 +528,14 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         LoopPanelApp *app = weakSelf;
         if (!app) return;
         if (!state || [state[@"close"] boolValue]) {
-            if (app.focusWindow) [app.focusWindow.window close];
-            else [NSApp terminate:nil];
+            [NSApp terminate:nil];
             return;
         }
         if (app.focusOnly) {
-            if (!app.focusWindow && state[@"focus"]) {
-                [app showFocusWindow:state];
-            } else {
-                if (state[@"pillFrame"]) app.focusWindow.pillFrame = NSRectFromString(state[@"pillFrame"]);
-                if (state[@"focus"]) [app.focusWindow refresh:state[@"focus"]];
-                if (state[@"tab"]) [app.focusWindow showTab:[state[@"tab"] integerValue]];
-            }
+            if (state[@"pillFrame"]) app.focusWindow.pillFrame = NSRectFromString(state[@"pillFrame"]);
+            if (state[@"focus"]) [app.focusWindow refresh:state[@"focus"]];
+            if (state[@"show"]) [app showFocusWindow:state];
+            else if ([state[@"hide"] boolValue]) [app.focusWindow.window close];
             return;
         }
         NSArray *widgets = state[@"widgets"];
@@ -559,7 +556,15 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
             [app.controller refresh];
         }
     }];
-    if (self.focusOnly) return;
+    if (self.focusOnly) {
+        self.focusWindow = [[LoopFocusWindow alloc] initWithAnchor:self.anchor send:^(NSDictionary *request) {
+            [weakSelf.channel send:request];
+        } close:^{
+            [weakSelf hideFocusWindow];
+        }];
+        self.focusWindow.window.level = NSFloatingWindowLevel;
+        return;
+    }
 
     self.window = [[LoopWindow alloc] initWithContentRect:NSMakeRect(0, 0, PanelWidth, 220)
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
@@ -671,28 +676,32 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)showFocusWindow:(NSDictionary *)state {
-    __weak LoopChannel *channel = self.channel;
-    self.focusWindow = [[LoopFocusWindow alloc] initWithAnchor:self.anchor send:^(NSDictionary *request) {
-        [channel send:request];
-    }];
-    self.focusWindow.pillFrame = NSRectFromString(state[@"pillFrame"]);
-    [self.focusWindow refresh:state[@"focus"]];
-    [self.focusWindow showTab:[state[@"tab"] integerValue]];
+    self.focusPresentation = state[@"presentation"];
+    [self.focusWindow showTab:[state[@"show"] integerValue]];
     NSWindow *window = self.focusWindow.window;
-    window.delegate = self;
+    if (window.isVisible) return;
     // This helper starts in the background, so macOS may refuse to bring it forward. Without this the window
     // opens behind the app in front.
-    window.level = NSFloatingWindowLevel;
     [NSApp activateIgnoringOtherApps:YES];
-    [self.focusWindow showWindow:nil];
     [window orderFrontRegardless];
+    [window makeFirstResponder:window.initialFirstResponder];
     [window makeKeyWindow];
     self.pointerWasInside = [state[@"pointerWasInside"] boolValue] || [self.focusWindow containsPointer:NSEvent.mouseLocation];
     [self watchPointer];
 }
 
+- (void)hideFocusWindow {
+    if (!self.focusWindow.window.isVisible) return;
+    NSNumber *presentation = self.focusPresentation;
+    [self.pointerTimer invalidate];
+    self.pointerTimer = nil;
+    [self.focusWindow hide];
+    if (NSApp.isActive) [NSApp deactivate];
+    [self.channel send:@{@"hidden": presentation}];
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
-    if (notification.object == self.settings.window || notification.object == self.focusWindow.window) [NSApp terminate:nil];
+    if (notification.object == self.settings.window) [NSApp terminate:nil];
 }
 
 - (void)chooseFile {

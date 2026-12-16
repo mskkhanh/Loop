@@ -28,7 +28,9 @@ static const UInt32 LoopFocusStopHotKeyID = 4;
 @property (nonatomic) BOOL closingPanel;
 @property (nonatomic) BOOL capturePending;
 @property (nonatomic) BOOL panelIsFocus;
+@property (nonatomic) BOOL musicPending;
 @property (nonatomic, strong, nullable) NSNumber *pendingFocusTab;
+@property (nonatomic) NSUInteger focusPresentation;
 - (void)beginCapture;
 @end
 
@@ -81,14 +83,16 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.focusOverlay.onOpen = ^{ [weakSelf openFocusWindow]; };
     self.focusOverlay.onHoverOpen = ^BOOL {
         LoopAgent *agent = weakSelf;
-        if (agent.panel.isRunning || agent.capture.isRunning || agent.capturePending || LoopScreenshotInProgress()) return NO;
-        [agent launchPanelForTab:@(LoopFocusTabTimer)];
-        return agent.panel.isRunning && agent.panelIsFocus;
+        if ((agent.panel.isRunning && (!agent.panelIsFocus || agent.closingPanel)) ||
+            agent.capture.isRunning || agent.capturePending || LoopScreenshotInProgress()) return NO;
+        return [agent showFocusTab:@(LoopFocusTabTimer)];
     };
     self.focusOverlay.onOpenStats = ^{ [weakSelf showFocusTab:@(LoopFocusTabStatistics)]; };
     self.focusOverlay.onFrameChange = ^(NSRect frame) {
         LoopAgent *agent = weakSelf;
-        if (agent.panelIsFocus && !agent.closingPanel) [agent.channel send:@{@"pillFrame": NSStringFromRect(frame)}];
+        if (!agent.panelIsFocus || agent.closingPanel) return;
+        if (NSIsEmptyRect(frame) && !agent.focusOverlay.focusWindowOpen) [agent closePanel];
+        else [agent.channel send:@{@"pillFrame": NSStringFromRect(frame)}];
     };
     [self.focus resume];
     [self registerShortcuts];
@@ -103,8 +107,13 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)focusChanged {
+    BOOL hadPill = !NSIsEmptyRect(self.focusOverlay.visiblePillFrame);
     [self showFocusTime];
-    if (self.panelIsFocus && !self.closingPanel) [self.channel send:@{@"focus": self.focus.state}];
+    if (self.panel.isRunning && self.panelIsFocus && !self.closingPanel) {
+        [self.channel send:@{@"focus": self.focus.state}];
+    } else if (!hadPill) {
+        [self prepareFocusPanel];
+    }
 }
 
 - (void)registerShortcuts {
@@ -155,8 +164,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     // The Pomodoro window stays open so that it can be captured too. The music panel closes first.
     if (self.panel.isRunning && !self.panelIsFocus) {
         self.capturePending = YES;
-        self.closingPanel = YES;
-        [self.channel send:@{@"close": @YES}];
+        [self closePanel];
         return;
     }
     self.capturePending = NO;
@@ -264,50 +272,69 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
 }
 
 - (void)togglePanel:(NSStatusBarButton *)sender {
-    if (self.panel.isRunning) {
-        self.closingPanel = YES;
-        [self.channel send:@{@"close": @YES}];
+    if (self.musicPending) {
+        self.musicPending = NO;
+    } else if (self.panel.isRunning && !self.panelIsFocus) {
+        [self closePanel];
+    } else if (self.panel.isRunning && self.focusOverlay.focusWindowOpen && !self.closingPanel) {
+        [self.channel send:@{@"hide": @YES}];
     } else {
         [self showPanel];
     }
 }
 
 - (void)showPanel {
-    [self launchPanelForTab:nil];
+    if (self.capture.isRunning || self.capturePending) return;
+    if (!self.panel.isRunning) {
+        [self launchPanelForFocus:NO];
+    } else if (self.panelIsFocus && !self.focusOverlay.focusWindowOpen) {
+        self.musicPending = YES;
+        self.pendingFocusTab = nil;
+        [self closePanel];
+    }
 }
 
 - (void)openFocusWindow {
-    if (self.capture.isRunning) return;
+    if (self.capture.isRunning || self.capturePending) return;
     if (self.pendingFocusTab) {
         self.pendingFocusTab = nil;
-    } else if (self.panel.isRunning && self.panelIsFocus && !self.closingPanel) {
-        self.closingPanel = YES;
-        [self.channel send:@{@"close": @YES}];
+    } else if (self.panel.isRunning && self.panelIsFocus && !self.closingPanel && self.focusOverlay.focusWindowOpen) {
+        [self.channel send:@{@"hide": @YES}];
     } else {
         [self showFocusTab:@(LoopFocusTabTimer)];
     }
 }
 
-- (void)showFocusTab:(NSNumber *)tab {
-    if (self.capture.isRunning) return;
-    if (!self.panel.isRunning) {
-        [self launchPanelForTab:tab];
-    } else if (self.panelIsFocus && !self.closingPanel) {
-        [self.channel send:@{@"tab": tab}];
-    } else {
+- (BOOL)showFocusTab:(NSNumber *)tab {
+    if (self.capture.isRunning || self.capturePending) return NO;
+    if (self.panel.isRunning && (!self.panelIsFocus || self.closingPanel)) {
         // A second click can request statistics while the previous helper is still exiting.
+        self.musicPending = NO;
         self.pendingFocusTab = tab;
-        if (!self.closingPanel) {
-            self.closingPanel = YES;
-            [self.channel send:@{@"close": @YES}];
-        }
+        [self closePanel];
+        return NO;
     }
+    if (!self.panel.isRunning && ![self launchPanelForFocus:YES]) return NO;
+    NSRect pill = self.focusOverlay.visiblePillFrame;
+    // A hide from the previous presentation can still be in the pipe.
+    [self.channel send:@{@"show": tab, @"pillFrame": NSStringFromRect(pill),
+                         @"pointerWasInside": @(NSPointInRect(NSEvent.mouseLocation, pill)),
+                         @"presentation": @(++self.focusPresentation)}];
+    self.focusOverlay.focusWindowOpen = YES;
+    return YES;
 }
 
-- (void)launchPanelForTab:(nullable NSNumber *)tab {
-    if (self.panel.isRunning || self.capture.isRunning) return;
-    self.pendingFocusTab = nil;
-    BOOL focus = tab != nil;
+- (void)prepareFocusPanel {
+    if (!self.panel.isRunning && !NSIsEmptyRect(self.focusOverlay.visiblePillFrame)) [self launchPanelForFocus:YES];
+}
+
+- (void)closePanel {
+    if (self.closingPanel) return;
+    self.closingPanel = YES;
+    [self.channel send:@{@"close": @YES}];
+}
+
+- (BOOL)launchPanelForFocus:(BOOL)focus {
     [self applicationExited:nil];
 
     NSRect anchor = focus ? self.focusOverlay.pillFrame : [self panelAnchor];
@@ -315,7 +342,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     NSURL *executable = [NSBundle bundleWithURL:app].executableURL;
     if (!executable) {
         NSLog(@"Loop could not locate its menu helper");
-        return;
+        return NO;
     }
 
     NSTask *panel = [NSTask new];
@@ -330,8 +357,17 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
                                                       output:updates.fileHandleForWriting];
     __weak LoopAgent *weakSelf = self;
     [channel receive:^(NSDictionary *request) {
-        if ([request[@"ready"] boolValue]) [weakSelf sendState];
-        else if (request) [weakSelf receiveCommand:request];
+        LoopAgent *agent = weakSelf;
+        if ([request[@"ready"] boolValue]) {
+            [agent sendState];
+        } else if (request[@"hidden"]) {
+            if (!agent.closingPanel && [request[@"hidden"] isEqual:@(agent.focusPresentation)]) {
+                agent.focusOverlay.focusWindowOpen = NO;
+                if (NSIsEmptyRect(agent.focusOverlay.visiblePillFrame)) [agent closePanel];
+            }
+        } else if (request) {
+            [agent receiveCommand:request];
+        }
     }];
     panel.terminationHandler = ^(NSTask *finished) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -340,14 +376,21 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             if (finished.terminationStatus != 0) {
                 NSLog(@"Loop menu exited with status %d", finished.terminationStatus);
             }
+            BOOL prepare = !agent.panelIsFocus || agent.closingPanel;
+            BOOL music = agent.musicPending;
+            NSNumber *tab = agent.pendingFocusTab;
             [agent.channel close];
             agent.channel = nil;
             agent.panel = nil;
             agent.closingPanel = NO;
             agent.panelIsFocus = NO;
+            agent.musicPending = NO;
+            agent.pendingFocusTab = nil;
             agent.focusOverlay.focusWindowOpen = NO;
-            if (agent.pendingFocusTab) [agent launchPanelForTab:agent.pendingFocusTab];
-            else if (agent.capturePending) [agent beginCapture];
+            if (agent.capturePending) [agent beginCapture];
+            else if (music) [agent showPanel];
+            else if (tab) [agent showFocusTab:tab];
+            if (prepare) [agent prepareFocusPanel];
         });
     };
 
@@ -355,19 +398,20 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     if (![panel launchAndReturnError:&error]) {
         NSLog(@"Loop could not launch its menu: %@", error);
         [channel close];
-        return;
+        return NO;
     }
     self.panel = panel;
     [self.channel close];
     self.channel = channel;
     self.closingPanel = NO;
     self.panelIsFocus = focus;
+    self.musicPending = NO;
+    self.pendingFocusTab = nil;
+    self.focusOverlay.focusWindowOpen = NO;
     if (focus) {
-        NSRect pill = self.focusOverlay.visiblePillFrame;
-        [channel send:@{@"focus": self.focus.state, @"tab": tab, @"pillFrame": NSStringFromRect(pill),
-                        @"pointerWasInside": @(NSPointInRect(NSEvent.mouseLocation, pill))}];
+        [channel send:@{@"focus": self.focus.state, @"pillFrame": NSStringFromRect(self.focusOverlay.visiblePillFrame)}];
     }
-    self.focusOverlay.focusWindowOpen = focus;
+    return YES;
 }
 
 - (NSRect)panelAnchor {

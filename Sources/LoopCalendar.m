@@ -284,7 +284,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     LoopEventList *_document;
     NSLayoutConstraint *_listHeight, *_detailWidth, *_detailHeight;
     NSTextField *_time, *_title, *_notes, *_hint;
-    NSButton *_save;
+    NSButton *_back, *_save;
     NSArray<NSDictionary *> *_events, *_shownEvents;
     NSArray<LoopEventRow *> *_rows;
     LoopEventRow *_hoveredRow;
@@ -353,12 +353,12 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     [_time.widthAnchor constraintEqualToConstant:60].active = YES;
     _title = [self field:@"Tên sự kiện"];
     _notes = [self field:@"Ghi chú"];
-    NSButton *back = [self inputButton:@"‹" width:24 action:@selector(showList:)];
-    back.accessibilityLabel = @"Quay lại";
+    _back = [self inputButton:@"‹" width:24 action:@selector(showList:)];
+    _back.accessibilityLabel = @"Quay lại";
     _save = [self inputButton:@"Thêm" width:52 action:@selector(saveEvent:)];
     _hint = EventLabel(@"", NSColor.secondaryLabelColor);
     _hint.hidden = YES;
-    NSStackView *row = [NSStackView stackViewWithViews:@[back, _time, [NSView new], _save]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[_back, _time, [NSView new], _save]];
     row.spacing = 6;
     row.alignment = NSLayoutAttributeCenterY;
     _form = EventPage(@[row, _title, _notes, _hint]);
@@ -442,8 +442,14 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     if (!_popover) [self buildPopover];
     _month.selectedDay = day;
     _month.needsDisplay = YES;
-    [self showList:nil];
-    [_document scrollPoint:NSZeroPoint];
+    if ([_month.markedDays containsObject:day]) {
+        [self showList:nil];
+        [_document scrollPoint:NSZeroPoint];
+    } else {
+        if (_submitted) _submitted = @[];
+        [_detail.window makeFirstResponder:_detail];
+        [self showForm:nil];
+    }
     NSRectEdge edge = NSMidX(rect) < NSMidX(_month.bounds) ? NSMinXEdge : NSMaxXEdge;
     [_popover showRelativeToRect:rect ofView:_month preferredEdge:edge];
 }
@@ -464,8 +470,8 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     NSWindow *window = _detail.window;
     window.level = MAX(window.level, _month.window.level + 1);
     window.acceptsMouseMovedEvents = YES;
-    window.initialFirstResponder = _detail;
-    [window makeFirstResponder:_detail];
+    window.initialFirstResponder = _form.hidden ? (NSView *)_detail : _title;
+    [window makeFirstResponder:window.initialFirstResponder];
     [window makeKeyWindow];
 
     if (_popoverMonitor) return;
@@ -513,6 +519,10 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     return event;
 }
 
+- (void)closePopover {
+    [_popover close];
+}
+
 - (void)popoverWillClose:(NSNotification *)notification {
     [self stopMonitoringPopover];
     _month.selectedDay = nil;
@@ -532,7 +542,12 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
         _events = [events copy];
         _month.markedDays = [NSSet setWithArray:[events valueForKey:@"date"]];
         _month.needsDisplay = YES;
-        if (_popover.isShown && _form.hidden && [self rebuildList]) [self fitPopover];
+        if (_popover.isShown) {
+            BOOL hasEvents = [_month.markedDays containsObject:_month.selectedDay];
+            if (!_form.hidden) _back.hidden = !hasEvents;
+            else if (!hasEvents) [_popover close];
+            else if ([self rebuildList]) [self fitPopover];
+        }
     }
     if (added && _submitted) {
         NSArray<NSString *> *submitted = _submitted;
@@ -560,7 +575,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     [self clearHover];
     _list.hasVerticalScroller = events.count > VisibleEvents;
     CGFloat width = PopoverWidth - 2 * PopoverPadding;
-    CGFloat docHeight = MAX(events.count, 1) * RowHeight;
+    CGFloat docHeight = events.count * RowHeight;
     CGFloat scrollerWidth = _list.hasVerticalScroller ? [NSScroller scrollerWidthForControlSize:_list.verticalScroller.controlSize
         scrollerStyle:_list.scrollerStyle] : 0;
     _document = [[LoopEventList alloc] initWithFrame:NSMakeRect(0, 0, width, docHeight)];
@@ -572,11 +587,6 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
         [_document addSubview:row];
     }
     _rows = rows;
-    if (!events.count) {
-        NSTextField *empty = EventLabel(@"Chưa có sự kiện", NSColor.secondaryLabelColor);
-        empty.frame = NSMakeRect(0, 5, width, 16);
-        [_document addSubview:empty];
-    }
     _list.documentView = _document;
     _listHeight.constant = MIN(docHeight, VisibleEvents * RowHeight);
     return YES;
@@ -687,6 +697,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 
 - (void)showForm:(NSDictionary *)event {
     [self clearHover];
+    _back.hidden = ![_month.markedDays containsObject:_month.selectedDay];
     _editingID = event[@"id"];
     NSInteger hour = [Calendar() component:NSCalendarUnitHour fromDate:NSDate.date];
     _time.stringValue = event[@"time"] ?: [NSString stringWithFormat:@"%02ld:00", (long)((hour + 1) % 24)];

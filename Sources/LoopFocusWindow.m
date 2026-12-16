@@ -184,9 +184,14 @@ static NSString *FormatCompact(double seconds) {
 
 // Esc returns from settings. ⌘W always closes the window, which has no close button.
 @interface LoopFocusFrame : NSWindow
+@property (nonatomic, copy) void (^onClose)(void);
 @end
 
 @implementation LoopFocusFrame
+- (void)close {
+    if (self.onClose) self.onClose();
+    else [super close];
+}
 - (void)cancelOperation:(id)sender { [self.windowController cancelOperation:sender]; }
 
 // Esc with nothing text-like focused (the window itself or a tab icon) never reaches cancelOperation:, so it comes here.
@@ -225,7 +230,8 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) LoopFocusIconButton *settingsButton;
 @property (nonatomic) NSInteger workMinutes;
 @property (nonatomic) NSInteger breakMinutes;
-@property (nonatomic) BOOL minutesMenuOpen;
+@property (nonatomic, strong) NSMenu *minutesMenu;
+@property (nonatomic, strong) NSWindow *minutesPrompt;
 @property (nonatomic) BOOL editingMinutes;
 @property (nonatomic, strong) NSOpenPanel *appPicker;
 @property (nonatomic, strong) NSSwitch *pillTask;
@@ -242,8 +248,8 @@ static NSString *FormatCompact(double seconds) {
 
 @implementation LoopFocusWindow
 
-- (instancetype)initWithAnchor:(NSRect)anchor send:(void (^)(NSDictionary *))send {
-    NSWindow *window = [[LoopFocusFrame alloc] initWithContentRect:NSMakeRect(0, 0, FocusWidth, 420)
+- (instancetype)initWithAnchor:(NSRect)anchor send:(void (^)(NSDictionary *))send close:(void (^)(void))close {
+    LoopFocusFrame *window = [[LoopFocusFrame alloc] initWithContentRect:NSMakeRect(0, 0, FocusWidth, 420)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
@@ -254,6 +260,7 @@ static NSString *FormatCompact(double seconds) {
     _state = @{};
     _statValues = [NSMutableDictionary dictionary];
     // No title bar: the content fills the window and the window moves by its background.
+    window.onClose = close;
     window.title = @"Pomodoro";
     window.titlebarAppearsTransparent = YES;
     window.titleVisibility = NSWindowTitleHidden;
@@ -354,8 +361,21 @@ static NSString *FormatCompact(double seconds) {
 
     [self showTab:LoopFocusTabTimer];
     window.initialFirstResponder = document;
-    [window makeFirstResponder:document];
     return self;
+}
+
+- (void)hide {
+    [self.minutesMenu cancelTracking];
+    if (self.minutesPrompt && NSApp.modalWindow == self.minutesPrompt) {
+        [NSApp abortModal];
+        [self.minutesPrompt orderOut:nil];
+    }
+    [self.appPicker cancel:nil];
+    [self.calendar closePopover];
+    [self.window makeFirstResponder:self.window.initialFirstResponder];
+    [self.window orderOut:nil];
+    self.minimumPageHeight = 0;
+    [self showTab:LoopFocusTabTimer];
 }
 
 - (BOOL)containsPointer:(NSPoint)point {
@@ -369,7 +389,7 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
-    return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenuOpen || self.editingMinutes ||
+    return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenu || self.editingMinutes ||
         LoopActiveFieldEditor(self.window) || [self.calendar preventsPointerCloseAtPoint:point];
 }
 
@@ -498,9 +518,10 @@ static NSString *FormatCompact(double seconds) {
     CGFloat fittedHeight = contentHeight + FooterGap + FooterHeight + VerticalPadding + chrome;
     CGFloat height = MAX(fittedHeight, self.minimumPageHeight);
     NSRect frame = window.frame;
+    NSRect pill = NSIsEmptyRect(self.pillFrame) ? self.anchor : self.pillFrame;
     NSScreen *screen = window.isVisible ? window.screen : nil;
     if (!screen) {
-        NSPoint center = NSMakePoint(NSMidX(self.anchor), NSMidY(self.anchor));
+        NSPoint center = NSMakePoint(NSMidX(pill), NSMidY(pill));
         screen = NSScreen.screens.firstObject;
         for (NSScreen *candidate in NSScreen.screens) {
             if (!NSPointInRect(center, candidate.frame)) continue;
@@ -514,7 +535,6 @@ static NSString *FormatCompact(double seconds) {
     CGFloat room = self.abovePill ? NSMaxY(bounds) - edge : edge - NSMinY(bounds);
     // A taller tab can need the other side of the pill, especially if it was dragged.
     if (!window.isVisible || room < height) {
-        NSRect pill = NSIsEmptyRect(self.pillFrame) ? self.anchor : self.pillFrame;
         CGFloat top = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), NSMinY(pill) - PillGap));
         CGFloat bottom = MAX(NSMinY(bounds), MIN(NSMaxY(bounds), NSMaxY(pill) + PillGap));
         CGFloat below = top - NSMinY(bounds), above = NSMaxY(bounds) - bottom;
@@ -525,7 +545,7 @@ static NSString *FormatCompact(double seconds) {
             edge = placeAbove ? bottom : top;
             room = available;
         }
-        if (!window.isVisible) frame.origin.x = round(NSMidX(self.anchor) - FocusWidth / 2);
+        if (!window.isVisible) frame.origin.x = round(NSMidX(pill) - FocusWidth / 2);
     }
     height = MIN(height, MAX(1, room));
     self.scroll.hasVerticalScroller = height < fittedHeight;
@@ -660,11 +680,7 @@ static NSString *FormatCompact(double seconds) {
 - (void)taskEntered {
     NSString *phase = self.state[@"phase"] ?: @"idle";
     if ([phase isEqual:@"idle"] || [self.state[@"paused"] boolValue]) self.send(@{@"command": @"focusToggle"});
-    // A moment later, so the commands above are on their way before this helper quits with its window.
-    __weak LoopFocusWindow *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf.window close];
-    });
+    [self.window close];
 }
 
 - (void)tabClicked:(NSButton *)sender {
@@ -724,11 +740,11 @@ static NSString *FormatCompact(double seconds) {
     custom.state = [presets containsObject:@(current)] ? NSControlStateValueOff : NSControlStateValueOn;
 
     CGFloat bottom = sender.isFlipped ? NSMaxY(sender.bounds) : NSMinY(sender.bounds);
-    self.minutesMenuOpen = YES;
+    self.minutesMenu = menu;
     sender.selected = YES;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(sender.bounds), bottom) inView:sender];
     sender.selected = NO;
-    self.minutesMenuOpen = NO;
+    self.minutesMenu = nil;
 }
 
 - (void)chooseMinutePreset:(NSMenuItem *)item {
@@ -769,7 +785,9 @@ static NSString *FormatCompact(double seconds) {
     id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         return event.window == window && LoopPerformEditingKeyEquivalent(event, window) ? nil : event;
     }];
+    self.minutesPrompt = window;
     NSModalResponse result = [alert runModal];
+    self.minutesPrompt = nil;
     if (monitor) [NSEvent removeMonitor:monitor];
     if (result == NSAlertFirstButtonReturn) {
         NSScanner *scanner = [NSScanner scannerWithString:field.currentEditor.string ?: field.stringValue];
@@ -798,7 +816,7 @@ static NSString *FormatCompact(double seconds) {
 
 // The preset menu handles Esc while tracking.
 - (BOOL)control:(NSControl *)control textView:(NSTextView *)textView doCommandBySelector:(SEL)command {
-    if (!self.minutesMenuOpen && command == @selector(cancelOperation:)) {
+    if (!self.minutesMenu && command == @selector(cancelOperation:)) {
         [self cancelOperation:nil];
         return YES;
     }

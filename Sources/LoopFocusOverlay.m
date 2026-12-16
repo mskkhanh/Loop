@@ -3,7 +3,7 @@
 
 static NSString *const ClockPositionKey = @"Focus.clockPosition";
 static const CGFloat PillHeight = 20, PillPadding = 9, PillCornerRadius = 5;
-static const NSTimeInterval HoverDelay = 0.15, HoverClickGrace = 0.6;
+static const NSTimeInterval HoverClickGrace = 0.6;
 
 static NSRect FrameOnScreen(NSRect frame, NSRect bounds) {
     frame.size.width = MIN(NSWidth(frame), NSWidth(bounds));
@@ -145,8 +145,7 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     NSString *_title, *_task;
     BOOL _showTask, _showClock;
     BOOL _hovering;
-    NSPoint _hoverPoint;
-    NSTimeInterval _hoverOpenAt, _hoverOpenedAt;
+    NSTimeInterval _hoverOpenedAt;
     NSTimer *_hoverTimer;
     NSTimer *_blinkTimer;
     NSMutableArray<NSDictionary *> *_events;
@@ -169,10 +168,8 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
     _pill = [LoopPillView new];
     __weak LoopFocusOverlay *weakSelf = self;
-    _pill.onRightClick = ^{
-        if (weakSelf.onOpen) weakSelf.onOpen();
-    };
     _pill.onClick = ^{ [weakSelf click]; };
+    _pill.onRightClick = _pill.onClick;
     _pill.wantsLayer = YES;
     _pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
     _pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
@@ -245,7 +242,6 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
 - (void)beginDrag {
     _hovering = YES;
-    _hoverOpenAt = 0;
     [self updateTaskTip];
 }
 
@@ -253,8 +249,6 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     if (_focusWindowOpen == open) return;
     _focusWindowOpen = open;
     if (!open) _hoverOpenedAt = 0;
-    [self checkMouse];
-    _hoverOpenAt = 0;
     [self updateTaskTip];
 }
 
@@ -315,22 +309,14 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
         if (self.onFrameChange) self.onFrameChange(frame);
     }
     if (_pill.isDragging) return;
-    NSPoint mouse = NSEvent.mouseLocation;
-    BOOL inside = NSPointInRect(mouse, frame);
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-    if (inside != _hovering) {
-        _hovering = inside;
-        _hoverOpenAt = inside ? now + HoverDelay : 0;
-        [self updateTaskTip];
-    }
-    if (self.focusWindowOpen || NSEvent.pressedMouseButtons) _hoverOpenAt = 0;
-    if (_hoverOpenAt && !NSEqualPoints(mouse, _hoverPoint)) _hoverOpenAt = now + HoverDelay;
-    _hoverPoint = mouse;
+    BOOL inside = NSPointInRect(NSEvent.mouseLocation, frame);
+    if (inside == _hovering) return;
+    _hovering = inside;
     // Only one attempt per visit, including when the music panel or screenshot tool blocks it.
-    if (_hoverOpenAt && now >= _hoverOpenAt) {
-        _hoverOpenAt = 0;
-        if (self.onHoverOpen && self.onHoverOpen()) _hoverOpenedAt = NSProcessInfo.processInfo.systemUptime;
+    if (inside && !self.focusWindowOpen && !NSEvent.pressedMouseButtons && self.onHoverOpen && self.onHoverOpen()) {
+        _hoverOpenedAt = NSProcessInfo.processInfo.systemUptime;
     }
+    [self updateTaskTip];
 }
 
 - (void)updateTaskTip {
