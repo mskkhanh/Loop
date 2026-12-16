@@ -5,6 +5,10 @@
 
 typedef NS_ENUM(NSInteger, CaptureTool) { CaptureArrow, CaptureText, CaptureMosaic };
 typedef NS_ENUM(NSInteger, CaptureEdit) { CaptureEditNone, CaptureEditText, CaptureEditTail, CaptureEditTip };
+typedef NS_ENUM(NSInteger, CaptureExport) { CaptureExportNone, CaptureExportCopy, CaptureExportSave };
+typedef NS_ENUM(NSInteger, CaptureRegionState) {
+    CaptureRegionIdle, CaptureRegionMouseDown, CaptureRegionDragging, CaptureRegionAnchored,
+};
 typedef NS_OPTIONS(NSUInteger, CropEdges) {
     CropLeft = 1 << 0, CropRight = 1 << 1, CropTop = 1 << 2, CropBottom = 1 << 3,
 };
@@ -15,6 +19,34 @@ static NSColor *AnnotationOrange(void) {
 
 static NSFont *AnnotationFont(void) {
     return [NSFont systemFontOfSize:21 weight:NSFontWeightRegular];
+}
+
+static NSImage *ToolbarIcon(NSString *symbol, NSString *shortcut, BOOL selected) {
+    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration
+        configurationWithPointSize:16 weight:NSFontWeightMedium];
+    NSImage *glyph = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil]
+        imageWithSymbolConfiguration:configuration];
+    NSImage *icon = [NSImage imageWithSize:NSMakeSize(26, 24) flipped:YES drawingHandler:^BOOL(NSRect rect) {
+        NSSize size = glyph.size;
+        NSRect glyphRect = NSMakeRect(floor(NSMidX(rect) - size.width / 2) - (shortcut ? 2 : 0),
+            floor(NSMidY(rect) - size.height / 2), size.width, size.height);
+        [glyph drawInRect:glyphRect fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+            fraction:1 respectFlipped:YES hints:nil];
+        if (shortcut) {
+            [shortcut drawAtPoint:NSMakePoint(MIN(NSMaxX(glyphRect), NSMaxX(rect) - 4),
+                MAX(NSMinY(rect), NSMinY(glyphRect) - 3)) withAttributes:@{
+                    NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:6.5 weight:NSFontWeightSemibold],
+                    NSForegroundColorAttributeName: NSColor.blackColor,
+                }];
+        }
+        if (selected) {
+            [NSColor.blackColor setFill];
+            NSRectFill(NSMakeRect(NSMidX(glyphRect) - 4, NSMaxY(rect) - 2, 8, 1));
+        }
+        return YES;
+    }];
+    icon.template = YES;
+    return icon;
 }
 
 static NSColor *SelectionGreen(void) {
@@ -237,8 +269,9 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property NSRect selection;
 @property NSRect hover;
 @property NSPoint down;
-@property BOOL selecting;
+@property CaptureRegionState regionState;
 @property BOOL preparingWindow;
+@property CaptureExport pendingExport;
 @property (nonatomic) BOOL commandHeld;
 @property BOOL adjustingSelection;
 @property NSRect selectionBeforeDrag;
@@ -253,7 +286,13 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 @property (nonatomic, strong) NSUndoManager *annotationHistory;
 @property (nonatomic, strong) NSBox *toolbar;
 @property (nonatomic, strong) NSTextField *field;
+@property (nonatomic, copy) BOOL (^canStartSelection)(void);
+@property (nonatomic, copy) void (^copyHoveredWindow)(void);
+@property (nonatomic, copy) void (^selectHovered)(void);
 @property (nonatomic, copy) void (^didSelect)(CaptureCanvas *, CGWindowID);
+- (void)updatePointerAtPoint:(NSPoint)point;
+- (void)copyWindowAtPoint:(NSPoint)point;
+- (void)confirmSelectionAtPoint:(NSPoint)point;
 - (void)useWindowImage:(NSBitmapImageRep *)image;
 - (void)chooseTool:(CaptureTool)tool;
 - (void)undoAnnotation;
@@ -291,8 +330,13 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
             return;
         }
         if (modifiers == NSEventModifierFlagCommand) {
-            if ([characters isEqualToString:@"c"] || [characters isEqualToString:@"s"]) {
-                [self.canvas exportToDownloads:[characters isEqualToString:@"s"]];
+            if ([characters isEqualToString:@"c"]) {
+                if (self.canvas.image) [self.canvas exportToDownloads:NO];
+                else if (!event.isARepeat) self.canvas.copyHoveredWindow();
+                return;
+            }
+            if ([characters isEqualToString:@"s"]) {
+                [self.canvas exportToDownloads:YES];
                 return;
             }
             if ([characters isEqualToString:@"z"]) {
@@ -300,10 +344,12 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
                 return;
             }
         }
-        if (!self.canvas.field && self.canvas.toolbar && !modifiers) {
+        if (!self.canvas.field && !modifiers) {
             unichar key = characters.length == 1 ? [characters characterAtIndex:0] : 0;
             if (key >= '1' && key <= '3') {
-                [self.canvas chooseTool:(CaptureTool)(key - '1')];
+                [self.canvas chooseTool:(CaptureTool)(CaptureArrow + key - '1')];
+                // Before anything is chosen, a tool key also takes what is highlighted.
+                if (!self.canvas.image && !event.isARepeat) self.canvas.selectHovered();
                 return;
             }
         }
@@ -325,7 +371,7 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways |
                 NSTrackingInVisibleRect owner:self userInfo:nil]];
     [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingCursorUpdate | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+        options:NSTrackingCursorUpdate | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
         owner:self userInfo:nil]];
 }
 
@@ -339,14 +385,14 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     }
     if (self.field && NSPointInRect(point, self.field.frame)) return NSCursor.IBeamCursor;
     if (self.toolbar && !self.toolbar.hidden && NSPointInRect(point, self.toolbar.frame)) return NSCursor.arrowCursor;
-    if (!self.image || self.preparingWindow || self.selecting || self.draft ||
+    if (!self.image || self.preparingWindow || self.draft ||
         self.editing != CaptureEditNone) return NSCursor.crosshairCursor;
     if (self.commandHeld && NSPointInRect(point, self.selection)) return NSCursor.openHandCursor;
     return ResizeCursor(EdgesAtPoint(point, self.selection));
 }
 
 - (void)updateCaptureCursorAtPoint:(NSPoint)point {
-    if (NSApp.isActive && NSPointInRect(point, self.bounds)) [[self captureCursorAtPoint:point] set];
+    if (self.window.isKeyWindow && NSPointInRect(point, self.bounds)) [[self captureCursorAtPoint:point] set];
 }
 
 - (void)refreshCaptureCursor {
@@ -388,21 +434,31 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
                                                         -self.displayBounds.origin.y));
 }
 
-- (void)mouseMoved:(NSEvent *)event {
-    NSPoint point = [self pointForEvent:event];
+- (void)updatePointerAtPoint:(NSPoint)point {
     [self updateCaptureCursorAtPoint:point];
-    if (self.image || self.selecting) return;
-    self.hover = [self rectForWindow:[self windowAtPoint:point]];
+    if (self.image) return;
+    NSRect hover = NSZeroRect;
+    if (self.regionState != CaptureRegionIdle) {
+        hover = DragRect(self.down, ClampPoint(point, self.bounds));
+    } else if (NSPointInRect(point, self.bounds) && self.canStartSelection()) {
+        hover = [self rectForWindow:[self windowAtPoint:point]];
+    }
+    if (NSEqualRects(hover, self.hover)) return;
+    self.hover = hover;
     self.needsDisplay = YES;
 }
 
-- (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
-
-- (void)mouseExited:(NSEvent *)event {
-    if (self.image || self.selecting) return;
-    self.hover = NSZeroRect;
-    self.needsDisplay = YES;
+- (void)mouseMoved:(NSEvent *)event {
+    [self updatePointerAtPoint:[self pointForEvent:event]];
 }
+
+- (void)refreshPointer {
+    NSPoint point = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
+    [self updatePointerAtPoint:point];
+}
+
+- (void)mouseEntered:(NSEvent *)event { [self refreshPointer]; }
+- (void)mouseExited:(NSEvent *)event { [self refreshPointer]; }
 
 - (NSBitmapImageRep *)selectionSource {
     return self.windowImage ?: self.screenImage;
@@ -423,6 +479,50 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     return YES;
 }
 
+- (void)completeSelection:(NSRect)rect window:(CGWindowID)window export:(CaptureExport)export {
+    if (rect.size.width < 2 || rect.size.height < 2 || ![self applySelection:rect]) return;
+    self.regionState = CaptureRegionIdle;
+    self.marks = [NSMutableArray array];
+    self.preparingWindow = window != kCGNullWindowID;
+    self.pendingExport = export;
+    self.didSelect(self, window);
+    if (window == kCGNullWindowID) [self showToolbar];
+}
+
+- (void)copyWindowAtPoint:(NSPoint)point {
+    if (self.image) return;
+    NSDictionary *window = [self windowAtPoint:point];
+    CGWindowID identifier = [window[(id)kCGWindowNumber] unsignedIntValue];
+    if (identifier != kCGNullWindowID) {
+        [self completeSelection:[self rectForWindow:window] window:identifier export:CaptureExportCopy];
+    }
+}
+
+// Takes the highlighted area: the window under the pointer, or the region being stretched after a click.
+- (void)confirmSelectionAtPoint:(NSPoint)point {
+    if (self.image || self.regionState == CaptureRegionMouseDown || self.regionState == CaptureRegionDragging) return;
+    if (self.regionState == CaptureRegionAnchored) {
+        NSRect region = DragRect(self.down, ClampPoint(point, self.bounds));
+        if (region.size.width > 4 && region.size.height > 4) {
+            [self completeRegionAtPoint:point];
+            return;
+        }
+        // A click that was not followed by a stretch means the window that was clicked.
+        point = self.down;
+    }
+    NSDictionary *window = [self windowAtPoint:point];
+    CGWindowID identifier = [window[(id)kCGWindowNumber] unsignedIntValue];
+    if (identifier != kCGNullWindowID) {
+        [self completeSelection:[self rectForWindow:window] window:identifier export:CaptureExportNone];
+    }
+}
+
+- (void)completeRegionAtPoint:(NSPoint)point {
+    [self updatePointerAtPoint:point];
+    [self completeSelection:self.hover window:kCGNullWindowID export:CaptureExportNone];
+    if (self.image) [self updateCaptureCursorAtPoint:point];
+}
+
 - (void)beginAdjustingSelectionAt:(NSPoint)point edges:(CropEdges)edges {
     self.down = point;
     self.selectionBeforeDrag = self.selection;
@@ -435,14 +535,18 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self pointForEvent:event];
     self.commandHeld = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
-    self.down = point;
     if (!self.image) {
-        self.selecting = YES;
-        self.hover = NSMakeRect(point.x, point.y, 0, 0);
-        self.needsDisplay = YES;
+        if (self.regionState == CaptureRegionAnchored) {
+            [self completeRegionAtPoint:point];
+        } else if (self.canStartSelection()) {
+            self.down = point;
+            self.regionState = CaptureRegionMouseDown;
+            [self updatePointerAtPoint:point];
+        }
         return;
     }
     if (self.preparingWindow) return;
+    self.down = point;
     [self commitText];
     self.selectedMark = nil;
     self.needsDisplay = YES;
@@ -478,9 +582,14 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint point = [self pointForEvent:event];
-    if (self.selecting) {
-        self.hover = DragRect(self.down, ClampPoint(point, self.bounds));
-    } else if (self.adjustingSelection) {
+    if (!self.image) {
+        if (self.regionState == CaptureRegionMouseDown && hypot(point.x - self.down.x, point.y - self.down.y) > 4) {
+            self.regionState = CaptureRegionDragging;
+        }
+        [self updatePointerAtPoint:point];
+        return;
+    }
+    if (self.adjustingSelection) {
         NSPoint delta = NSMakePoint(point.x - self.down.x, point.y - self.down.y);
         self.selection = AdjustedSelection(self.selectionBeforeDrag, [self selectionSourceFrame],
                                            delta, self.cropEdges);
@@ -491,29 +600,28 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         position = ClampPoint(position, self.selection);
         if (tip) self.selectedMark.end = position;
         else self.selectedMark.start = position;
+    } else if (self.draft) {
+        self.draft.end = ClampPoint(point, self.selection);
+    } else {
+        return;
     }
-    if (self.draft) self.draft.end = ClampPoint(point, self.selection);
     self.needsDisplay = YES;
 }
 
 - (void)mouseUp:(NSEvent *)event {
     NSPoint point = [self pointForEvent:event];
-    if (self.selecting) {
-        self.selecting = NO;
-        NSDictionary *window = hypot(point.x - self.down.x, point.y - self.down.y) <= 4 ?
-            [self windowAtPoint:point] : nil;
-        NSRect rect = window ? [self rectForWindow:window] :
-            NSIntersectionRect(self.bounds, DragRect(self.down, point));
-        if (rect.size.width < 2 || rect.size.height < 2) {
-            [self mouseMoved:event];
-            return;
+    if (self.regionState == CaptureRegionMouseDown || self.regionState == CaptureRegionDragging) {
+        BOOL dragged = self.regionState == CaptureRegionDragging;
+        self.regionState = CaptureRegionAnchored;
+        self.needsDisplay = YES;
+        if (dragged) {
+            [self completeRegionAtPoint:point];
+        } else {
+            [self updatePointerAtPoint:point];
         }
-        if (![self applySelection:rect]) return;
-        self.marks = [NSMutableArray array];
-        self.preparingWindow = window != nil;
-        self.didSelect(self, [window[(id)kCGWindowNumber] unsignedIntValue]);
-        if (!self.preparingWindow) [self showToolbar];
-    } else if (self.adjustingSelection) {
+        return;
+    }
+    if (self.adjustingSelection) {
         [self mouseDragged:event];
         self.adjustingSelection = NO;
         NSRect previous = self.selectionBeforeDrag;
@@ -569,6 +677,9 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     [self showToolbar];
     self.needsDisplay = YES;
     [self refreshCaptureCursor];
+    CaptureExport pending = self.pendingExport;
+    self.pendingExport = CaptureExportNone;
+    if (pending != CaptureExportNone) [self exportToDownloads:pending == CaptureExportSave];
 }
 
 - (void)startTextAtPoint:(NSPoint)point {
@@ -645,44 +756,46 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 
 - (void)showToolbar {
     if (self.toolbar) return;
-    NSArray *symbols = @[@"arrow.up.right", @"", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
+    NSArray *symbols = @[@"arrow.up.right", @"textformat", @"square.grid.3x3.fill", @"doc.on.doc", @"arrow.down.to.line"];
     NSArray *labels = @[@"Mũi tên (1)", @"Chèn chữ (2)", @"Mosaic (3)",
         @"Sao chép (Space, Enter hoặc ⌘C)", @"Lưu vào Downloads (⌘ Enter hoặc ⌘S)"];
     NSInteger tags[] = {CaptureArrow, CaptureText, CaptureMosaic, -1, -2};
-    NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
+    NSMutableArray<NSButton *> *tools = [NSMutableArray array];
     for (NSInteger i = 0; i < (NSInteger)symbols.count; i++) {
         NSInteger tag = tags[i];
-        NSImage *icon = tag == CaptureText ? nil :
-            [NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:nil];
-        NSButton *button = icon ? [NSButton buttonWithImage:icon target:self action:@selector(toolbarAction:)] :
-            [NSButton buttonWithTitle:@"A" target:self action:@selector(toolbarAction:)];
-        button.bezelStyle = NSBezelStyleAccessoryBarAction;
+        NSString *shortcut = tag >= 0 ? @(tag + 1).stringValue : nil;
+        NSImage *icon = ToolbarIcon(symbols[i], shortcut, NO);
+        NSButton *button = [NSButton buttonWithImage:icon target:self action:@selector(toolbarAction:)];
+        button.bordered = NO;
         button.tag = tag;
-        if (tag >= 0) [button setButtonType:NSButtonTypeOnOff];
-        button.contentTintColor = tag == CaptureArrow ? AnnotationOrange() : NSColor.whiteColor;
+        if (shortcut) {
+            [button setButtonType:NSButtonTypeToggle];
+            button.alternateImage = ToolbarIcon(symbols[i], shortcut, YES);
+        }
+        button.contentTintColor = AnnotationOrange();
         button.toolTip = labels[i];
         button.accessibilityLabel = labels[i];
         [button.widthAnchor constraintEqualToConstant:28].active = YES;
         [button.heightAnchor constraintEqualToConstant:26].active = YES;
-        [buttons addObject:button];
+        [tools addObject:button];
     }
-    NSStackView *stack = [NSStackView stackViewWithViews:buttons];
+    NSStackView *stack = [NSStackView stackViewWithViews:tools];
     stack.spacing = 3;
     stack.edgeInsets = NSEdgeInsetsMake(4, 5, 4, 5);
-    CGFloat width = buttons.count * 28 + (buttons.count - 1) * stack.spacing + 10;
+    CGFloat width = tools.count * 28 + (tools.count - 1) * stack.spacing + 10;
     self.toolbar = [[NSBox alloc] initWithFrame:NSMakeRect(0, 0, width, 34)];
     self.toolbar.boxType = NSBoxCustom;
     self.toolbar.titlePosition = NSNoTitle;
     self.toolbar.cornerRadius = 8;
-    self.toolbar.borderWidth = 1;
-    self.toolbar.borderColor = [NSColor colorWithWhite:0.3 alpha:1];
+    self.toolbar.borderWidth = 0;
     self.toolbar.fillColor = [NSColor colorWithWhite:0.06 alpha:1];
     self.toolbar.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.toolbar.contentViewMargins = NSZeroSize;
     self.toolbar.contentView = stack;
     [self addSubview:self.toolbar];
     [self positionToolbar];
-    [self chooseTool:CaptureArrow];
+    // Arrow unless a tool key was pressed while the window image was on its way.
+    [self chooseTool:self.tool];
     [self.window makeFirstResponder:self];
 }
 
@@ -786,7 +899,11 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
             }
         }
     }
-    if (self.selecting || !NSIsEmptyRect(rect)) [self paintDimensionsForRect:rect];
+    if (self.regionState == CaptureRegionAnchored) {
+        [SelectionGreen() setFill];
+        NSRectFill(NSMakeRect(self.down.x - 2, self.down.y - 2, 4, 4));
+    }
+    if (self.regionState != CaptureRegionIdle || !NSIsEmptyRect(rect)) [self paintDimensionsForRect:rect];
 }
 
 - (NSData *)renderPNG {
@@ -812,7 +929,13 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
 }
 
 - (void)exportToDownloads:(BOOL)save {
-    if (!self.image || self.preparingWindow || self.adjustingSelection) return;
+    if (!self.image || self.adjustingSelection) return;
+    if (self.preparingWindow) {
+        if (self.pendingExport == CaptureExportNone) {
+            self.pendingExport = save ? CaptureExportSave : CaptureExportCopy;
+        }
+        return;
+    }
     [self commitText];
     NSData *png = [self renderPNG];
     if (png) {
@@ -871,15 +994,47 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
     else [NSApp activateIgnoringOtherApps:YES];
 }
 
+- (BOOL)canStartSelection {
+    for (CapturePanel *panel in self.panels) {
+        if (panel.canvas.regionState != CaptureRegionIdle) return NO;
+    }
+    return YES;
+}
+
+- (void)copyHoveredWindow {
+    if (![self canStartSelection]) return;
+    NSPoint pointer = NSEvent.mouseLocation;
+    for (CapturePanel *panel in self.panels) {
+        if (!NSPointInRect(pointer, panel.frame)) continue;
+        NSPoint point = [panel convertPointFromScreen:pointer];
+        [panel.canvas copyWindowAtPoint:[panel.canvas convertPoint:point fromView:nil]];
+        return;
+    }
+}
+
+- (void)selectHoveredArea {
+    NSPoint pointer = NSEvent.mouseLocation;
+    CapturePanel *target = nil;
+    for (CapturePanel *panel in self.panels) {
+        // A region started with a click belongs to the screen it was started on.
+        if (panel.canvas.regionState != CaptureRegionIdle) { target = panel; break; }
+        if (NSPointInRect(pointer, panel.frame)) target = panel;
+    }
+    NSPoint point = [target convertPointFromScreen:pointer];
+    [target.canvas confirmSelectionAtPoint:[target.canvas convertPoint:point fromView:nil]];
+}
+
 - (void)showScreens:(NSArray<NSScreen *> *)screens withImages:(NSDictionary *)images {
     self.panels = [NSMutableArray array];
-    CapturePanel *key = nil;
     for (NSScreen *screen in screens) {
         NSNumber *identifier = screen.deviceDescription[@"NSScreenNumber"];
         NSBitmapImageRep *image = images[identifier];
         if (!image) continue;
+        // Take keyboard focus even when the foreground app retains activation.
         CapturePanel *panel = [[CapturePanel alloc] initWithContentRect:screen.frame
-            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO screen:screen];
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO screen:screen];
+        panel.animationBehavior = NSWindowAnimationBehaviorNone;
         [panel setFrame:screen.frame display:NO];
         panel.title = @"Chụp màn hình – Loop";
         panel.level = NSScreenSaverWindowLevel;
@@ -892,6 +1047,9 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         canvas.windows = self.source.windows;
         canvas.displayBounds = CGDisplayBounds(identifier.unsignedIntValue);
         __weak CaptureApp *weakSelf = self;
+        canvas.canStartSelection = ^BOOL { return [weakSelf canStartSelection]; };
+        canvas.copyHoveredWindow = ^{ [weakSelf copyHoveredWindow]; };
+        canvas.selectHovered = ^{ [weakSelf selectHoveredArea]; };
         canvas.didSelect = ^(CaptureCanvas *selection, CGWindowID window) {
             [weakSelf selected:selection window:window];
         };
@@ -899,8 +1057,6 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         panel.contentView = canvas;
         panel.initialFirstResponder = canvas;
         [self.panels addObject:panel];
-        if (NSPointInRect(NSEvent.mouseLocation, screen.frame)) key = panel;
-        [panel orderFrontRegardless];
     }
     if (self.panels.count == 0) {
         NSAlert *alert = [NSAlert new];
@@ -912,7 +1068,18 @@ static NSBitmapImageRep *Mosaic(NSRect region) {
         return;
     }
     LoopTerminateOnEscape();
-    [self activate];
+    // Present the first frame with the snapshot and hover highlight already painted.
+    NSPoint pointer = NSEvent.mouseLocation;
+    CapturePanel *key = nil;
+    for (CapturePanel *panel in self.panels) {
+        if (NSPointInRect(pointer, panel.frame)) {
+            key = panel;
+            NSPoint point = [panel convertPointFromScreen:pointer];
+            [panel.canvas updatePointerAtPoint:[panel.canvas convertPoint:point fromView:nil]];
+        }
+        [panel display];
+    }
+    for (CapturePanel *panel in self.panels) [panel orderFrontRegardless];
     [(key ?: self.panels.firstObject) makeKeyWindow];
 }
 

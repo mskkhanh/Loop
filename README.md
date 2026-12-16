@@ -13,11 +13,12 @@ Loop chạy nền trên macOS, không có biểu tượng trên thanh menu hay D
 ## Chụp màn hình
 
 - Dùng **Ctrl + Z** để chụp màn hình. Nếu Loop không đăng ký được phím tắt, bấm dòng **Chụp màn hình** trong **Pomodoro → Cài đặt → Chung**. Lần đầu dùng, cấp quyền ghi màn hình trong Cài đặt macOS.
-- Kéo để chọn vùng trên một màn hình, hoặc rê chuột lên cửa sổ rồi bấm để chụp cửa sổ. Kích thước pixel cập nhật trong lúc kéo.
-- Sau khi chọn, kéo bên trong để vẽ mũi tên ngay. Rê đến cạnh hoặc góc để thấy con trỏ co giãn đúng hướng, rồi kéo để cắt lại vùng chụp. Giữ **⌘ Command** và kéo bên trong để di chuyển cả khung. Con trỏ bàn tay nắm lại khi kéo. **⌘Z** hoàn tác lần chỉnh khung gần nhất.
-- Dùng **1** để vẽ mũi tên cam, **2** để gõ chữ cam và **3** để phủ mosaic bằng ô nhiễu. Ba nút trên thanh công cụ cũng chọn được các chế độ này.
+- Để sao chép cửa sổ, rê chuột lên cửa sổ rồi bấm **⌘C**. Muốn vẽ lên cửa sổ đang được khoanh, bấm **1** (mũi tên), **2** (chữ) hoặc **3** (mosaic).
+- Để chọn vùng trên một màn hình, bấm góc đầu, rê chuột đến góc đối diện rồi bấm lần nữa. Kéo chuột cũng tạo được vùng chọn. Kích thước pixel cập nhật theo khung xem trước.
+- Sau khi chọn vùng, kéo cạnh hoặc góc để cắt lại vùng chụp. Giữ **⌘ Command** và kéo bên trong để di chuyển cả khung. Con trỏ bàn tay nắm lại khi kéo. **⌘Z** hoàn tác lần chỉnh khung gần nhất.
+- Loop tự chọn công cụ mũi tên (**1**) khi chốt vùng. Kéo bên trong vùng để vẽ mũi tên cam. Bấm **2** để gõ chữ cam hoặc **3** để phủ mosaic bằng ô nhiễu. Cả ba công cụ đều có biểu tượng trên thanh công cụ.
 - Kéo chữ hoặc một trong hai đầu mũi tên để đổi vị trí. Bấm **⌘Z** để hoàn tác lần thêm hoặc di chuyển chú thích gần nhất.
-- Bấm **Space**, **Enter** hoặc **⌘C** để sao chép ảnh PNG. Bấm **⌘ Enter** hoặc **⌘S** để lưu PNG vào Downloads. Hai nút cuối thanh công cụ cũng thực hiện các thao tác đó. **Esc** đóng chế độ chụp ngay, kể cả khi cửa sổ khác (ví dụ Pomodoro) đang ở phía trước.
+- Sau khi chọn vùng, bấm **Space**, **Enter** hoặc **⌘C** để sao chép ảnh PNG. Bấm **⌘ Enter** hoặc **⌘S** để lưu PNG vào Downloads. Hai nút cuối thanh công cụ cũng thực hiện các thao tác đó. **Esc** đóng chế độ chụp ngay, kể cả khi cửa sổ khác (ví dụ Pomodoro) đang ở phía trước.
 
 ## Tiến trình nền
 
