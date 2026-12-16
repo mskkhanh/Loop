@@ -173,7 +173,6 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, copy) void (^resize)(NSSize);
 @property (nonatomic, copy) void (^showPicker)(void);
 @property (nonatomic, copy) void (^showSettings)(void);
-@property (nonatomic, copy) void (^showFocus)(void);
 @property (nonatomic, strong) TrackTable *table;
 @property (nonatomic, strong) NSScrollView *scroll;
 @property (nonatomic, strong) NSTextField *emptyLabel;
@@ -466,7 +465,8 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)openFocus {
-    if (self.showFocus) self.showFocus();
+    [self.view.window orderOut:nil];
+    [self sendCommand:@{@"command": @"focusShow"}];
 }
 
 - (void)openBackgroundSettings {
@@ -562,7 +562,6 @@ static BOOL ScreenshotInProgress(void) {
     self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
     self.controller.showPicker = ^{ [weakSelf chooseFile]; };
     self.controller.showSettings = ^{ [weakSelf showBackgroundSettings]; };
-    self.controller.showFocus = ^{ [weakSelf showFocusWindow]; };
 
     [self.channel receive:^(NSDictionary *state) {
         LoopPanelApp *app = weakSelf;
@@ -572,8 +571,11 @@ static BOOL ScreenshotInProgress(void) {
             return;
         }
         if (state[@"focus"]) {
-            [app.focusWindow refresh:state[@"focus"]];
-            if (state[@"tab"]) [app.focusWindow showTab:[state[@"tab"] integerValue]];
+            if (app.focusWindow && (app.focusWindow.window.isVisible || [state[@"focusReady"] boolValue])) {
+                [app.focusWindow refresh:state[@"focus"]];
+                if (state[@"tab"]) [app.focusWindow showTab:[state[@"tab"] integerValue]];
+                if (!app.focusWindow.window.isVisible) [app presentFocusWindow];
+            }
             return;
         }
         if (app.focusOnly) return;
@@ -673,9 +675,13 @@ static BOOL ScreenshotInProgress(void) {
 
 - (void)showFocusWindow {
     __weak LoopChannel *channel = self.channel;
-    self.focusWindow = [[LoopFocusWindow alloc] initWithSend:^(NSDictionary *request) {
+    self.focusWindow = [[LoopFocusWindow alloc] initWithAnchor:self.anchor send:^(NSDictionary *request) {
         [channel send:request];
     }];
+    [self.channel send:@{@"command": @"focusOpen"}];
+}
+
+- (void)presentFocusWindow {
     NSWindow *window = self.focusWindow.window;
     window.delegate = self;
     // This helper starts in the background, so macOS may refuse to bring it forward. Without this the window
@@ -685,7 +691,6 @@ static BOOL ScreenshotInProgress(void) {
     [NSApp activateIgnoringOtherApps:YES];
     [self.focusWindow showWindow:nil];
     [window orderFrontRegardless];
-    [self.channel send:@{@"command": @"focusOpen"}];
 }
 
 - (void)windowWillClose:(NSNotification *)notification {

@@ -22,7 +22,7 @@ xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox -framework Ca
     -o "$app/Contents/MacOS/Loop"
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
-    Sources/LoopPanel.m Sources/LoopSettings.m Sources/LoopFocusWindow.m Sources/LoopLayout.m Sources/LoopChannel.m \
+    Sources/LoopPanel.m Sources/LoopSettings.m Sources/LoopFocusWindow.m Sources/LoopCalendar.m Sources/LoopLayout.m Sources/LoopChannel.m \
     -o "$menu/Contents/MacOS/Loop Menu"
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework ScreenCaptureKit -framework Carbon \

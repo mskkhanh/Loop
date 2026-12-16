@@ -1,4 +1,5 @@
 #import "LoopFocus.h"
+#import "LoopFocusFormat.h"
 #import <signal.h>
 #import <AppKit/AppKit.h>
 
@@ -12,6 +13,9 @@ static NSString *const PausedKey = @"Focus.paused";
 static NSString *const RemainingKey = @"Focus.remaining";
 static NSString *const TaskKey = @"Focus.task";
 static NSString *const HistoryKey = @"Focus.history";
+static NSString *const EventsKey = @"Focus.events";
+static NSString *const PillTaskKey = @"Focus.pillTask";
+static NSString *const PillClockKey = @"Focus.pillClock";
 
 static NSString *const PhaseIdle = @"idle";
 static NSString *const PhaseWork = @"work";
@@ -45,10 +49,12 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSDate *_startedAt;
     NSDate *_endsAt;
     NSTimer *_timer;
+    NSTimer *_eventTimer;
     BOOL _observing;
     NSMutableSet<NSNumber *> *_knownPids;   // processes that were already there when the focus period began
     NSMutableDictionary<NSNumber *, NSDate *> *_attempts;
     NSString *_message;
+    NSNumber *_eventAdded;
     NSInteger _ticks;
     BOOL _paused;                 // the period keeps its phase, but the clock and the blocking are stopped
     NSTimeInterval _remaining;    // seconds left while paused
@@ -88,6 +94,13 @@ static NSString *WeekdayLabel(NSDate *date) {
 - (void)resume {
     [self refreshRuntime];
     [self changed];
+    [self checkEventsAtStartup:YES];
+    __weak LoopFocus *weakSelf = self;
+    _eventTimer = [NSTimer timerWithTimeInterval:10 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf checkEventsAtStartup:NO];
+    }];
+    _eventTimer.tolerance = 2;
+    [NSRunLoop.mainRunLoop addTimer:_eventTimer forMode:NSRunLoopCommonModes];
 }
 
 - (NSInteger)workMinutes {
@@ -106,6 +119,7 @@ static NSString *WeekdayLabel(NSDate *date) {
 }
 
 - (void)dealloc {
+    [_eventTimer invalidate];
     if (_observing) [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications"];
 }
 
@@ -358,6 +372,69 @@ static NSString *WeekdayLabel(NSDate *date) {
              @"total": @(total + running), @"sessions": @(sessions), @"sessionsToday": today[@"sessions"] ?: @0};
 }
 
+#pragma mark Events
+
+- (NSArray<NSDictionary *> *)events {
+    return [_defaults arrayForKey:EventsKey] ?: @[];
+}
+
+- (void)checkEventsAtStartup:(BOOL)startup {
+    NSDate *now = NSDate.date;
+    NSArray *events = self.events;
+    NSMutableArray *updated = [NSMutableArray array];
+    NSMutableArray *due = [NSMutableArray array];
+    for (NSDictionary *stored in events) {
+        if (![stored isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *event = stored;
+        NSDate *date = LoopEventDate(event[@"date"], event[@"time"]);
+        if (!date) {
+            [updated addObject:event];
+            continue;
+        }
+        NSTimeInterval late = [now timeIntervalSinceDate:date];
+        BOOL fired = [event[@"fired"] boolValue];
+        if (!fired && late >= 0) {
+            NSMutableDictionary *copy = [event mutableCopy];
+            copy[@"fired"] = @YES;
+            event = copy;
+            fired = YES;
+            if (!startup || late <= 600) [due addObject:event];
+        }
+        [updated addObject:event];
+    }
+    if (![events isEqual:updated]) {
+        [_defaults setObject:updated forKey:EventsKey];
+        [self changed];
+    }
+    [due sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:YES],
+                                [NSSortDescriptor sortDescriptorWithKey:@"time" ascending:YES]]];
+    if (self.onEventDue) for (NSDictionary *event in due) self.onEventDue(event);
+}
+
+- (BOOL)addEvent:(NSDictionary *)request {
+    NSArray *events = self.events;
+    if (events.count >= 200) {
+        _message = @"Chỉ lưu tối đa 200 sự kiện.";
+        return NO;
+    }
+    NSString *day = request[@"date"], *time = request[@"time"];
+    NSString *title = request[@"title"], *notes = request[@"notes"];
+    NSDate *date = LoopEventDate(day, time);
+    if (!date) {
+        _message = @"Nhập giờ theo dạng HH:mm.";
+        return NO;
+    }
+    if (![title isKindOfClass:NSString.class] || ![notes isKindOfClass:NSString.class]) return NO;
+    title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!title.length) return NO;
+    // A time that has already passed is only a note: it never raises an alert. The current minute still does.
+    BOOL past = date.timeIntervalSinceNow <= -60;
+    NSDictionary *event = @{@"id": NSUUID.UUID.UUIDString, @"date": day, @"time": time,
+                            @"title": LoopTruncate(title, 60), @"notes": LoopTruncate(notes, 200), @"fired": @(past)};
+    [_defaults setObject:[events arrayByAddingObject:event] forKey:EventsKey];
+    return YES;
+}
+
 #pragma mark Commands and state
 
 - (nullable NSString *)statusTitle {
@@ -370,10 +447,16 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [_defaults stringForKey:TaskKey] ?: @"";
 }
 
+- (BOOL)pillTask { return [_defaults boolForKey:PillTaskKey]; }
+- (BOOL)pillClock { return [_defaults boolForKey:PillClockKey]; }
+
 - (NSDictionary *)state {
-    return @{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
+    NSMutableDictionary *state = [@{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
              @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
-             @"task": self.task, @"stats": self.statistics, @"message": _message ?: @""};
+             @"task": self.task, @"stats": self.statistics, @"message": _message ?: @"",
+             @"events": self.events, @"pillTask": @(self.pillTask), @"pillClock": @(self.pillClock)} mutableCopy];
+    state[@"eventAdded"] = _eventAdded;
+    return state;
 }
 
 - (void)handleCommand:(NSDictionary *)request {
@@ -391,8 +474,24 @@ static NSString *WeekdayLabel(NSDate *date) {
     } else if ([command isEqual:@"focusTask"]) {
         // Typed one key at a time, so it is stored without sending the whole state back.
         NSString *task = request[@"task"];
-        if ([task isKindOfClass:NSString.class]) [_defaults setObject:[task substringToIndex:MIN(task.length, 80)] forKey:TaskKey];
+        if ([task isKindOfClass:NSString.class]) [_defaults setObject:LoopTruncate(task, 80) forKey:TaskKey];
+        if (self.onTick) self.onTick();
         return;
+    } else if ([command isEqual:@"focusPill"]) {
+        NSNumber *task = request[@"task"], *clock = request[@"clock"];
+        if ([task isKindOfClass:NSNumber.class]) [_defaults setBool:task.boolValue forKey:PillTaskKey];
+        if ([clock isKindOfClass:NSNumber.class]) [_defaults setBool:clock.boolValue forKey:PillClockKey];
+    } else if ([command isEqual:@"focusEventAdd"]) {
+        _eventAdded = @([self addEvent:request]);
+        [self changed];
+        _eventAdded = nil;
+        return;
+    } else if ([command isEqual:@"focusEventDelete"]) {
+        NSString *identifier = request[@"id"];
+        if (![identifier isKindOfClass:NSString.class]) return;
+        NSMutableArray *events = [self.events mutableCopy];
+        for (NSDictionary *event in self.events) if ([event[@"id"] isEqual:identifier]) [events removeObject:event];
+        [_defaults setObject:events forKey:EventsKey];
     } else if ([command isEqual:@"focusAddApps"]) {
         NSArray *paths = request[@"paths"];
         if ([paths isKindOfClass:NSArray.class]) {

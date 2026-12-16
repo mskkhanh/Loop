@@ -3,14 +3,17 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // The Pomodoro clock is a small dark floating pill, centred below the menu bar or notch by default.
-// It can be dragged anywhere. It appears only while a period runs or is paused and shows only the countdown as mm:ss.
+// It can be dragged anywhere and appears while a period runs or is paused.
 @interface LoopFocusOverlay : NSObject
-// A right-click on the clock opens the Pomodoro window.
+// Either button toggles the window. Delay a left-click that would close it, in case it is a double-click.
 @property (nonatomic, copy, nullable) void (^onOpen)(void);
+@property (nonatomic, copy, nullable) BOOL (^isFocusOpen)(void);
 // A double-click opens statistics. Option-double-click resets the clock position.
 @property (nonatomic, copy, nullable) void (^onOpenStats)(void);
-// A nil title hides the clock. The task appears in a small box next to it while the mouse is over the clock.
-- (void)showTitle:(nullable NSString *)title task:(nullable NSString *)task;
+// The current frame, or where the pill would appear while hidden.
+@property (nonatomic, readonly) NSRect pillFrame;
+- (void)showTitle:(nullable NSString *)title task:(NSString *)task showTask:(BOOL)showTask showClock:(BOOL)showClock;
+- (void)showEvent:(NSDictionary *)event;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -1,4 +1,5 @@
 #import "LoopFocusOverlay.h"
+#import "LoopFocusFormat.h"
 
 static NSString *const ClockPositionKey = @"Focus.clockPosition";
 static const CGFloat PillHeight = 20, PillPadding = 9, PillCornerRadius = 5;
@@ -27,14 +28,6 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     return closest;
 }
 
-static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) {
-    // A saved centre can be as close to an edge as half the pill's size.
-    NSRect inset = NSInsetRect(bounds, MIN(20, size.width / 2), MIN(20, size.height / 2));
-    CGFloat centerY = position.y - size.height / 2;
-    return position.x >= NSMinX(inset) && position.x <= NSMaxX(inset) &&
-           centerY >= NSMinY(inset) && centerY <= NSMaxY(inset);
-}
-
 @interface LoopClockPanel : NSPanel
 @end
 
@@ -45,6 +38,8 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
 
 @interface LoopPillView : NSView
 @property (nonatomic, copy) void (^onRightClick)(void);
+@property (nonatomic, copy) void (^onClick)(NSEventModifierFlags modifiers);
+@property (nonatomic, copy) void (^onSecondPress)(void);
 @property (nonatomic, copy) void (^onDoubleClick)(NSEventModifierFlags modifiers);
 @property (nonatomic, copy) void (^onHover)(void);
 @property (nonatomic, copy) void (^onDragStart)(void);
@@ -72,6 +67,7 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
     _mouseDownOrigin = self.window.frame.origin;
     _clickCount = event.clickCount;
     _clickModifiers = event.modifierFlags;
+    if (_clickCount == 2 && self.onSecondPress) self.onSecondPress();
 }
 
 - (void)dragTo:(NSPoint)mouse {
@@ -98,6 +94,8 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
         if (self.onMoved) self.onMoved();
     } else if (_clickCount == 2 && self.onDoubleClick) {
         self.onDoubleClick(_clickModifiers);
+    } else if (_clickCount == 1 && self.onClick) {
+        self.onClick(_clickModifiers);
     }
 }
 
@@ -125,15 +123,32 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
 - (void)mouseExited:(NSEvent *)event { if (self.onHover) self.onHover(); }
 @end
 
+@interface LoopTipView : NSView
+@property (nonatomic, copy) void (^dismiss)(void);
+@end
+
+@implementation LoopTipView
+- (NSView *)hitTest:(NSPoint)point { return NSPointInRect(point, self.frame) ? self : nil; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)mouseDown:(NSEvent *)event { if (self.dismiss) self.dismiss(); }
+- (void)rightMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)otherMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+@end
+
 @implementation LoopFocusOverlay {
     NSPanel *_panel;
     LoopPillView *_pill;
     NSTextField *_label;
-    NSPanel *_tipPanel;        // the name of the task, shown at once when the mouse is over the clock
+    NSPanel *_tipPanel;
     NSTextField *_tipLabel;
-    NSString *_task;
+    NSTextField *_notesLabel;
+    NSString *_title, *_task;
+    BOOL _showTask, _showClock;
     BOOL _hovering;
     NSTimer *_hoverTimer;      // a safety net: also looks at where the mouse is, 10 times a second, while the clock shows
+    NSTimer *_clickTimer;
+    NSTimer *_blinkTimer;
+    NSMutableArray<NSDictionary *> *_events;
 }
 
 - (instancetype)init {
@@ -153,22 +168,30 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
 
     _pill = [LoopPillView new];
     __weak LoopFocusOverlay *weakSelf = self;
-    _pill.onRightClick = ^{ if (weakSelf.onOpen) weakSelf.onOpen(); };
+    _pill.onRightClick = ^{ [weakSelf openWindow]; };
+    _pill.onClick = ^(NSEventModifierFlags modifiers) { [weakSelf click:modifiers]; };
+    _pill.onSecondPress = ^{ [weakSelf cancelClick]; };
     _pill.wantsLayer = YES;
     _pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
     _pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
     _pill.onDoubleClick = ^(NSEventModifierFlags modifiers) {
+        [weakSelf cancelClick];
         if (modifiers & NSEventModifierFlagOption) [weakSelf resetPosition];
         else if (weakSelf.onOpenStats) weakSelf.onOpenStats();
     };
     _pill.onHover = ^{ [weakSelf checkMouse]; };
-    _pill.onDragStart = ^{ [weakSelf hover:NO]; };
+    _pill.onDragStart = ^{
+        [weakSelf cancelClick];
+        [weakSelf hover:NO];
+    };
     _pill.onMoved = ^{ [weakSelf savePosition]; };
     _panel.contentView = _pill;
     [_pill updateTrackingAreas];
 
     _label = [NSTextField labelWithString:@""];
     _label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+    _label.textColor = NSColor.whiteColor;
+    _label.lineBreakMode = NSLineBreakByTruncatingTail;
     _label.alignment = NSTextAlignmentCenter;
     _label.autoresizingMask = NSViewWidthSizable;
     _label.frame = NSMakeRect(0, 0, 100, 14);
@@ -186,7 +209,8 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
     _tipPanel.hidesOnDeactivate = NO;
     _tipPanel.releasedWhenClosed = NO;
     _tipPanel.collectionBehavior = _panel.collectionBehavior;
-    NSView *tip = [NSView new];
+    LoopTipView *tip = [LoopTipView new];
+    tip.dismiss = ^{ [weakSelf dismissEvent]; };
     tip.wantsLayer = YES;
     tip.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.9].CGColor;
     tip.layer.cornerRadius = 7;
@@ -196,6 +220,12 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
     _tipLabel.textColor = NSColor.whiteColor;
     _tipLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [tip addSubview:_tipLabel];
+    _notesLabel = [NSTextField wrappingLabelWithString:@""];
+    _notesLabel.font = [NSFont systemFontOfSize:10];
+    _notesLabel.textColor = [NSColor colorWithWhite:0.8 alpha:1];
+    _notesLabel.hidden = YES;
+    [tip addSubview:_notesLabel];
+    _events = [NSMutableArray array];
 
     // A saved position may be off-screen after a display is removed.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenParametersChanged:)
@@ -205,31 +235,84 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
 
 - (void)dealloc {
     [_hoverTimer invalidate];
+    [_clickTimer invalidate];
+    [_blinkTimer invalidate];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
-- (void)showTitle:(NSString *)title task:(NSString *)task {
-    if (!title) {
-        [_pill cancelPress];
-        _hovering = NO;
-        [_hoverTimer invalidate];
-        _hoverTimer = nil;
-        [_tipPanel orderOut:nil];
-        [_panel orderOut:nil];
+- (void)cancelClick {
+    [_clickTimer invalidate];
+    _clickTimer = nil;
+}
+
+- (void)openWindow {
+    [self cancelClick];
+    if (self.onOpen) self.onOpen();
+}
+
+- (void)click:(NSEventModifierFlags)modifiers {
+    BOOL open = self.isFocusOpen && self.isFocusOpen();
+    if (!(modifiers & NSEventModifierFlagOption) && !open) {
+        [self openWindow];
         return;
     }
-    _label.stringValue = title;
+    [self cancelClick];
+    __weak LoopFocusOverlay *weakSelf = self;
+    _clickTimer = [NSTimer scheduledTimerWithTimeInterval:NSEvent.doubleClickInterval repeats:NO block:^(NSTimer *timer) {
+        LoopFocusOverlay *overlay = weakSelf;
+        BOOL stillOpen = overlay.isFocusOpen && overlay.isFocusOpen();
+        if (open == stillOpen) [overlay openWindow];
+        else [overlay cancelClick];
+    }];
+}
+
+- (void)showTitle:(NSString *)title task:(NSString *)task showTask:(BOOL)showTask showClock:(BOOL)showClock {
+    _title = [title copy];
     _task = [task copy];
-    _label.textColor = NSColor.whiteColor;   // always white, in every phase and when paused
-    [self place];
-    [_panel orderFrontRegardless];
+    _showTask = showTask;
+    _showClock = showClock;
+    if (!title) {
+        [_pill cancelPress];
+        [self cancelClick];
+        [_hoverTimer invalidate];
+        _hoverTimer = nil;
+        [_panel orderOut:nil];
+        [self hover:NO];
+        return;
+    }
+    [self updateLabel];
+    if (!_panel.isVisible) {
+        [self place];
+        [_panel orderFrontRegardless];
+        if (_events.count) [self placeTip];
+    }
     if (!_hoverTimer) {
         __weak LoopFocusOverlay *weakSelf = self;
-        _hoverTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+        _hoverTimer = [NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer) {
+            [weakSelf updateLabel];
             [weakSelf checkMouse];
         }];
+        [NSRunLoop.mainRunLoop addTimer:_hoverTimer forMode:NSRunLoopCommonModes];
     }
-    [self checkMouse];
+    [self hover:[self mouseIsOverPill]];
+}
+
+- (void)updateLabel {
+    if (!_title) return;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (_showTask && _task.length) {
+        [parts addObject:_task.length > 24 ? [LoopTruncate(_task, 23) stringByAppendingString:@"…"] : _task];
+    }
+    [parts addObject:_title];
+    if (_showClock) {
+        NSDateComponents *time = [NSCalendar.currentCalendar components:NSCalendarUnitHour | NSCalendarUnitMinute
+                                                                       fromDate:NSDate.date];
+        [parts addObject:[NSString stringWithFormat:@"%02ld:%02ld", (long)time.hour, (long)time.minute]];
+    }
+    NSString *text = [parts componentsJoinedByString:@"  "];
+    if ([text isEqual:_label.stringValue]) return;
+    _label.stringValue = text;
+    [self place];
 }
 
 - (BOOL)mouseIsOverPill {
@@ -244,25 +327,85 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
 
 - (void)hover:(BOOL)inside {
     _hovering = inside;
-    if (inside) [self showTip];
-    else [_tipPanel orderOut:nil];
+    if (_events.count) return;
+    if (inside && _task.length && !_showTask) {
+        if (!_tipPanel.isVisible || ![_tipLabel.stringValue isEqual:_task]) {
+            _tipLabel.stringValue = _task;
+            [self placeTip];
+        }
+    } else [_tipPanel orderOut:nil];
 }
 
-// If there is a task, show it in a small dark box below the clock, or above it if there is no room.
-- (void)showTip {
-    NSScreen *screen = _panel.screen;
-    if (!_task.length || !screen) {
-        [_tipPanel orderOut:nil];
+- (void)showEvent:(NSDictionary *)event {
+    [_events addObject:event];
+    if (_events.count == 1) [self presentEvent];
+}
+
+- (void)presentEvent {
+    NSDictionary *event = _events.firstObject;
+    _tipLabel.stringValue = [NSString stringWithFormat:@"%@ · %@", event[@"time"], event[@"title"]];
+    _tipLabel.maximumNumberOfLines = 0;
+    _tipLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    _notesLabel.stringValue = event[@"notes"];
+    _notesLabel.hidden = !_notesLabel.stringValue.length;
+    _tipPanel.ignoresMouseEvents = NO;
+    _tipPanel.alphaValue = 1;
+    [self placeTip];
+    [[NSSound soundNamed:@"Glass"] play];
+    __weak LoopFocusOverlay *weakSelf = self;
+    _blinkTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf blinkTip];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_blinkTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)blinkTip {
+    _tipPanel.alphaValue = _tipPanel.alphaValue == 1 ? 0.35 : 1;
+}
+
+- (void)dismissEvent {
+    if (!_events.count) return;
+    [_blinkTimer invalidate];
+    _blinkTimer = nil;
+    [_events removeObjectAtIndex:0];
+    if (_events.count) {
+        [self presentEvent];
         return;
     }
-    _tipLabel.stringValue = _task;
-    [_tipLabel sizeToFit];
+    [_tipPanel orderOut:nil];
+    _tipPanel.ignoresMouseEvents = YES;
+    _tipPanel.alphaValue = 1;
+    _tipLabel.maximumNumberOfLines = 1;
+    _tipLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _notesLabel.hidden = YES;
+    [self hover:[self mouseIsOverPill]];
+}
+
+// Show the tip below the pill, or above it when there is no room.
+- (void)placeTip {
+    NSRect clock = self.pillFrame;
+    NSScreen *screen = NSScreen.screens.firstObject;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if (NSPointInRect(NSMakePoint(NSMidX(clock), NSMidY(clock)), candidate.frame)) {
+            screen = candidate;
+            break;
+        }
+    }
+    if (!screen) return;
     NSRect bounds = screen.frame;
-    CGFloat width = MIN(ceil(NSWidth(_tipLabel.frame)), MIN(300, NSWidth(bounds) - 20));
-    CGFloat height = ceil(NSHeight(_tipLabel.frame));
-    NSSize size = NSMakeSize(width + 20, height + 10);
-    _tipLabel.frame = NSMakeRect(10, 5, width, height);
-    NSRect clock = _panel.frame;
+    CGFloat width = [_tipLabel.stringValue sizeWithAttributes:@{NSFontAttributeName: _tipLabel.font}].width + 4;
+    CGFloat notesHeight = 0;
+    if (!_notesLabel.hidden) {
+        width = MAX(width, [_notesLabel.stringValue sizeWithAttributes:@{NSFontAttributeName: _notesLabel.font}].width + 4);
+    }
+    width = MIN(ceil(width), MIN(300, NSWidth(bounds) - 20));
+    if (!_notesLabel.hidden) {
+        notesHeight = ceil([_notesLabel.cell cellSizeForBounds:NSMakeRect(0, 0, width, NSHeight(bounds))].height) + 3;
+        _notesLabel.frame = NSMakeRect(10, 5, width, notesHeight - 3);
+    }
+    CGFloat titleHeight = ceil([_tipLabel.cell cellSizeForBounds:NSMakeRect(0, 0, width, NSHeight(bounds))].height);
+    NSSize size = NSMakeSize(width + 20, titleHeight + notesHeight + 10);
+    _tipLabel.frame = NSMakeRect(10, 5 + notesHeight, width, titleHeight);
     CGFloat gap = 4;
     CGFloat y = NSMinY(clock) - gap - size.height;
     if (NSMinY(clock) - NSMinY(bounds) < MAX(40, size.height + gap)) y = NSMaxY(clock) + gap;
@@ -271,13 +414,17 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
     [_tipPanel orderFrontRegardless];
 }
 
-- (void)screenParametersChanged:(NSNotification *)notification { [self place]; }
+- (void)screenParametersChanged:(NSNotification *)notification {
+    if (_panel.isVisible) [self place];
+    if (_tipPanel.isVisible) [self placeTip];
+}
 
 - (void)savePosition {
     NSRect frame = _panel.frame;
     [NSUserDefaults.standardUserDefaults setObject:@{@"x": @(NSMidX(frame)), @"y": @(NSMaxY(frame))}
                                          forKey:ClockPositionKey];
     [self place];
+    if (_events.count) [self placeTip];
 }
 
 - (void)resetPosition {
@@ -286,39 +433,45 @@ static BOOL ContainsClockPosition(NSRect bounds, NSPoint position, NSSize size) 
 }
 
 // Use the saved position if it is still on a screen. Otherwise, centre the clock below the first screen's notch or menu bar.
-- (void)place {
+- (NSRect)frameForPillSize:(NSSize)size {
     NSArray<NSScreen *> *screens = NSScreen.screens;
     NSScreen *screen = screens.firstObject;
-    if (!screen) return;
-    NSRect frame = _panel.frame;
-    NSSize labelSize = _label.cell.cellSize;
-    if (_pill.isDragging) {
-        // Countdown ticks must keep the frame the user is dragging.
-        frame = DragFrame(frame, NSMakePoint(NSMidX(frame), NSMidY(frame)), screens);
-    } else {
-        NSSize size = NSMakeSize(ceil(labelSize.width) + 2 * PillPadding, PillHeight);
-        // Under the notch, or under the menu bar (thickness + 2 is its real height, and does not change when it auto-hides).
-        CGFloat top = NSMaxY(screen.frame) - MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness + 2);
-        NSPoint position = NSMakePoint(NSMidX(screen.frame), top);
-        NSDictionary *stored = [NSUserDefaults.standardUserDefaults dictionaryForKey:ClockPositionKey];
-        NSNumber *x = stored[@"x"], *y = stored[@"y"];
-        if ([x isKindOfClass:NSNumber.class] && [y isKindOfClass:NSNumber.class]) {
-            NSPoint saved = NSMakePoint(x.doubleValue, y.doubleValue);
-            for (NSScreen *candidate in screens) {
-                if (!ContainsClockPosition(candidate.frame, saved, size)) continue;
-                screen = candidate;
-                position = saved;
-                break;
-            }
+    if (!screen) return NSZeroRect;
+    CGFloat top = NSMaxY(screen.frame) - MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness + 2);
+    NSPoint position = NSMakePoint(NSMidX(screen.frame), top);
+    NSDictionary *stored = [NSUserDefaults.standardUserDefaults dictionaryForKey:ClockPositionKey];
+    NSNumber *x = stored[@"x"], *y = stored[@"y"];
+    if ([x isKindOfClass:NSNumber.class] && [y isKindOfClass:NSNumber.class]) {
+        NSPoint saved = NSMakePoint(x.doubleValue, y.doubleValue);
+        for (NSScreen *candidate in screens) {
+            if (!NSPointInRect(NSMakePoint(saved.x, saved.y - PillHeight / 2), candidate.frame)) continue;
+            screen = candidate;
+            position = saved;
+            break;
         }
-        frame = NSMakeRect(position.x - size.width / 2, position.y - size.height, size.width, size.height);
-        frame = FrameOnScreen(frame, screen.frame);
     }
-    if (!NSEqualRects(frame, _panel.frame)) [_panel setFrame:frame display:YES];
+    return FrameOnScreen(NSMakeRect(position.x - size.width / 2, position.y - size.height,
+                                    size.width, size.height), screen.frame);
+}
+
+- (NSRect)pillFrame {
+    if (_panel.isVisible) return _panel.frame;
+    CGFloat width = [@"00:00" sizeWithAttributes:@{NSFontAttributeName: _label.font}].width;
+    return [self frameForPillSize:NSMakeSize(ceil(width) + 2 * PillPadding, PillHeight)];
+}
+
+- (void)place {
+    // Countdown ticks must keep the frame the user is dragging.
+    if (_pill.isDragging) return;
+    NSSize labelSize = _label.cell.cellSize;
+    NSRect frame = [self frameForPillSize:NSMakeSize(ceil(labelSize.width) + 2 * PillPadding, PillHeight)];
+    BOOL moved = !NSEqualRects(frame, _panel.frame);
+    if (moved) [_panel setFrame:frame display:YES];
     CGFloat height = ceil(labelSize.height);
     _label.frame = NSMakeRect(PillPadding, round((NSHeight(frame) - height) / 2),
                               MAX(0, NSWidth(frame) - 2 * PillPadding), height);
     [self hover:[self mouseIsOverPill]];
+    if (moved && _tipPanel.isVisible) [self placeTip];
 }
 
 @end

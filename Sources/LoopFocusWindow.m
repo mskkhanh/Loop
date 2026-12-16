@@ -1,8 +1,10 @@
 #import "LoopFocusWindow.h"
+#import "LoopCalendar.h"
 #import "LoopLayout.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60;
+static const CGFloat FocusWidth = 360, PillGap = 6;
 
 // The times can be typed. These are the values in each drop-down list.
 static NSArray<NSNumber *> *WorkPresets(void) { return @[@5, @10, @15, @20, @25, @30, @45, @60, @90, @120]; }
@@ -101,6 +103,13 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 + (Class)cellClass { return LoopTaskCell.class; }
 @end
 
+@interface LoopFocusContent : NSView
+@end
+
+@implementation LoopFocusContent
+- (BOOL)isFlipped { return YES; }
+@end
+
 // Esc and ⌘W close the window, which has no close button.
 @interface LoopFocusFrame : NSWindow
 @end
@@ -128,6 +137,10 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, strong) NSStackView *content;
+@property (nonatomic, strong) NSScrollView *scroll;
+@property (nonatomic, strong) LoopCalendar *calendar;
+@property (nonatomic) NSRect anchor;
+@property (nonatomic) BOOL abovePill;
 @property (nonatomic, strong) NSTextField *taskField;
 @property (nonatomic, copy) NSArray<NSButton *> *tabs;
 @property (nonatomic) NSInteger selectedTab;
@@ -137,6 +150,8 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 @property (nonatomic, strong) NSComboBox *workField;
 @property (nonatomic) NSInteger workMinutes;
 @property (nonatomic, strong) NSComboBox *breakField;
+@property (nonatomic, strong) NSSwitch *pillTask;
+@property (nonatomic, strong) NSSwitch *pillClock;
 @property (nonatomic) NSInteger breakMinutes;
 @property (nonatomic, strong) NSStackView *appsHolder;
 @property (nonatomic, copy) NSArray *shownApps;
@@ -149,14 +164,15 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 
 @implementation LoopFocusWindow
 
-- (instancetype)initWithSend:(void (^)(NSDictionary *))send {
-    NSWindow *window = [[LoopFocusFrame alloc] initWithContentRect:NSMakeRect(0, 0, 360, 420)
+- (instancetype)initWithAnchor:(NSRect)anchor send:(void (^)(NSDictionary *))send {
+    NSWindow *window = [[LoopFocusFrame alloc] initWithContentRect:NSMakeRect(0, 0, FocusWidth, 420)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     self = [super initWithWindow:window];
     if (!self) return nil;
 
     _send = [send copy];
+    _anchor = anchor;
     _state = @{};
     _statValues = [NSMutableDictionary dictionary];
     // No title bar: the content fills the window and the window moves by its background.
@@ -168,16 +184,17 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     window.movableByWindowBackground = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
+    window.autorecalculatesKeyViewLoop = NO;
     // Nearly black, darker than the default dark window grey.
     window.backgroundColor = [NSColor colorWithWhite:0.04 alpha:1];
 
-    // What this period is for. The caret starts here, so the task can be typed as soon as the window opens.
+    // What this period is for.
     _taskField = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
     _taskField.editable = YES;
     _taskField.selectable = YES;
     ((NSTextFieldCell *)_taskField.cell).usesSingleLineMode = YES;
     ((NSTextFieldCell *)_taskField.cell).scrollable = YES;
-    _taskField.placeholderString = @"Focus task";
+    _taskField.placeholderString = @"Việc đang tập trung";
     _taskField.bordered = NO;
     _taskField.bezeled = NO;
     _taskField.drawsBackground = NO;
@@ -185,7 +202,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     _taskField.alignment = NSTextAlignmentCenter;
     _taskField.font = [NSFont systemFontOfSize:15];
     _taskField.delegate = self;
-    _taskField.accessibilityLabel = @"Focus task";
+    _taskField.accessibilityLabel = _taskField.placeholderString;
     _taskField.wantsLayer = YES;
     _taskField.layer.cornerRadius = 7;
     _taskField.layer.backgroundColor = [NSColor colorWithWhite:1 alpha:0.07].CGColor;
@@ -236,17 +253,29 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     _statsPanel = [self buildStats];
     _statsPanel.hidden = YES;
 
-    _content = [NSStackView stackViewWithViews:@[tabsRow, top, _settingsPanel, _appsPanel, _statsPanel, _message]];
+    __weak LoopFocusWindow *weakSelf = self;
+    _calendar = [[LoopCalendar alloc] initWithSend:send resize:^{ [weakSelf fit]; }];
+    _content = [NSStackView stackViewWithViews:@[tabsRow, top, _calendar, _settingsPanel, _appsPanel, _statsPanel, _message]];
     _content.orientation = NSUserInterfaceLayoutOrientationVertical;
     _content.alignment = NSLayoutAttributeLeading;
     _content.spacing = 10;
     _content.translatesAutoresizingMaskIntoConstraints = NO;
-    [window.contentView addSubview:_content];
+    _scroll = [[NSScrollView alloc] initWithFrame:window.contentView.bounds];
+    _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    _scroll.drawsBackground = NO;
+    _scroll.hasVerticalScroller = YES;
+    _scroll.scrollerStyle = NSScrollerStyleOverlay;
+    _scroll.autohidesScrollers = YES;
+    [window.contentView addSubview:_scroll];
+    LoopFocusContent *document = [[LoopFocusContent alloc] initWithFrame:_scroll.bounds];
+    _scroll.documentView = document;
+    [document addSubview:_content];
     [NSLayoutConstraint activateConstraints:@[
-        [_content.topAnchor constraintEqualToAnchor:window.contentView.topAnchor constant:14],
-        [_content.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:16],
-        [_content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-16],
+        [_content.topAnchor constraintEqualToAnchor:document.topAnchor constant:14],
+        [_content.leadingAnchor constraintEqualToAnchor:document.leadingAnchor constant:16],
+        [_content.trailingAnchor constraintEqualToAnchor:document.trailingAnchor constant:-16],
         [top.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_calendar.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_settingsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_appsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_statsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
@@ -255,10 +284,7 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     ]];
 
     [self selectTab:0];
-    [self fit];
-    [window center];
-    window.initialFirstResponder = _taskField;
-    [window makeFirstResponder:_taskField];
+    [window makeFirstResponder:nil];
     return self;
 }
 
@@ -281,9 +307,13 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 - (NSStackView *)buildSettings {
     _workField = [self minutesField:@"Tập trung" presets:WorkPresets()];
     _breakField = [self minutesField:@"Nghỉ" presets:BreakPresets()];
+    _pillTask = [self pillSwitch:@"Hiện tên task trên đồng hồ"];
+    _pillClock = [self pillSwitch:@"Hiện giờ hiện tại trên đồng hồ"];
     NSStackView *durations = LoopPlainGroup(@[
         LoopRow(@"Tập trung", _workField, nil),
         LoopRow(@"Nghỉ", _breakField, nil),
+        LoopRow(_pillTask.accessibilityLabel, _pillTask, nil),
+        LoopRow(_pillClock.accessibilityLabel, _pillClock, nil),
     ]);
     NSStackView *panel = [NSStackView stackViewWithViews:@[durations]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -291,6 +321,15 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
     panel.spacing = 6;
     [durations.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
     return panel;
+}
+
+- (NSSwitch *)pillSwitch:(NSString *)name {
+    NSSwitch *control = [NSSwitch new];
+    control.controlSize = NSControlSizeSmall;
+    control.accessibilityLabel = name;
+    control.target = self;
+    control.action = @selector(pillChanged:);
+    return control;
 }
 
 // The list of blocked apps. It shows only when its icon is chosen, to keep the window small.
@@ -357,8 +396,42 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 }
 
 - (void)fit {
-    [self.window.contentView layoutSubtreeIfNeeded];
-    [self.window setContentSize:NSMakeSize(360, self.content.fittingSize.height + 14 + 14)];
+    NSWindow *window = self.window;
+    NSView *document = self.scroll.documentView;
+    [document layoutSubtreeIfNeeded];
+    CGFloat contentHeight = ceil(self.content.fittingSize.height) + 28;
+    CGFloat chrome = NSHeight(window.frame) - NSHeight(window.contentView.frame);
+    CGFloat height = contentHeight + chrome;
+    NSRect frame = window.frame;
+    NSScreen *screen = window.isVisible ? window.screen : nil;
+    if (!screen) {
+        NSPoint center = NSMakePoint(NSMidX(self.anchor), NSMidY(self.anchor));
+        screen = NSScreen.screens.firstObject;
+        for (NSScreen *candidate in NSScreen.screens) {
+            if (!NSPointInRect(center, candidate.frame)) continue;
+            screen = candidate;
+            break;
+        }
+    }
+    NSRect bounds = screen.visibleFrame;
+    CGFloat edge;
+    if (window.isVisible) {
+        edge = self.abovePill ? NSMinY(frame) : NSMaxY(frame);
+    } else {
+        CGFloat top = MIN(NSMaxY(bounds), NSMinY(self.anchor) - PillGap);
+        CGFloat bottom = MAX(NSMinY(bounds), NSMaxY(self.anchor) + PillGap);
+        CGFloat below = top - NSMinY(bounds), above = NSMaxY(bounds) - bottom;
+        self.abovePill = below < height && above > below;
+        edge = self.abovePill ? bottom : top;
+        frame.origin.x = round(NSMidX(self.anchor) - FocusWidth / 2);
+    }
+    edge = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), edge));
+    CGFloat room = self.abovePill ? NSMaxY(bounds) - edge : edge - NSMinY(bounds);
+    height = MIN(height, MAX(1, room));
+    frame = NSMakeRect(MIN(MAX(NSMinX(frame), NSMinX(bounds)), NSMaxX(bounds) - FocusWidth),
+                       self.abovePill ? edge : edge - height, FocusWidth, height);
+    if (!NSEqualRects(frame, window.frame)) [window setFrame:frame display:YES];
+    [document setFrameSize:NSMakeSize(FocusWidth, contentHeight)];
 }
 
 - (void)rebuildApps:(NSArray<NSDictionary *> *)apps {
@@ -396,7 +469,10 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
         self.breakMinutes = [state[@"break"] integerValue];
         [self showMinutes];
         self.taskField.stringValue = state[@"task"] ?: @"";
+        self.pillTask.state = [state[@"pillTask"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+        self.pillClock.state = [state[@"pillClock"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
     }
+    [self.calendar refresh:state[@"events"] ?: @[] added:state[@"eventAdded"]];
     NSArray *apps = state[@"apps"] ?: @[];
     // shownApps starts as nil, so an empty list is still drawn once. It holds the "Chọn…" button.
     if (![apps isEqual:self.shownApps]) {
@@ -423,6 +499,11 @@ static NSImage *TabIcon(NSString *symbol, NSString *name) {
 }
 
 #pragma mark Actions
+
+- (void)pillChanged:(NSSwitch *)sender {
+    self.send(@{@"command": @"focusPill", @"task": @(self.pillTask.state == NSControlStateValueOn),
+                @"clock": @(self.pillClock.state == NSControlStateValueOn)});
+}
 
 // Enter starts (or continues) the Pomodoro and closes the window. While a period already runs it only closes.
 - (void)taskEntered {
