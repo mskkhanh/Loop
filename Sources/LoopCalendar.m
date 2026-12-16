@@ -5,7 +5,6 @@
 enum {
     HeaderHeight = 24, WeekdayHeight = 16, DayHeight = 27, WeekColumnWidth = 48, WeekRows = 6,
     WeekGridBottom = HeaderHeight + WeekdayHeight + WeekRows * DayHeight,
-    NextWeekTop = WeekGridBottom - 6, WeekFooterHeight = 10,
 };
 static const NSCalendarUnit DateUnits = NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay;
 static const CGFloat PopoverWidth = 270, PopoverPadding = 12, RowHeight = 26;
@@ -94,14 +93,6 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
     self = [super initWithFrame:frame];
     if (self) {
         _firstWeek = _openingWeek = FirstWeekOfMonth(Calendar(), NSDate.date);
-        NSButton *previous = CalendarAction(@"chevron.up", @"Lùi một tuần", 9, self, @selector(weekClicked:));
-        NSButton *next = CalendarAction(@"chevron.down", @"Tiến một tuần", 9, self, @selector(weekClicked:));
-        previous.tag = -1;
-        next.tag = 1;
-        previous.frame = NSMakeRect(0, 0, WeekColumnWidth, HeaderHeight);
-        next.frame = NSMakeRect(0, NextWeekTop, WeekColumnWidth, WeekGridBottom + WeekFooterHeight - NextWeekTop);
-        [self addSubview:previous];
-        [self addSubview:next];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dayChanged:)
             name:NSCalendarDayChangedNotification object:nil];
         [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
@@ -196,8 +187,6 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
     [self showFirstWeek:[calendar startOfDayForDate:week]];
 }
 
-- (void)weekClicked:(NSButton *)sender { [self shiftWeek:sender.tag]; }
-
 - (void)scrollWheel:(NSEvent *)event {
     if (event.momentumPhase != NSEventPhaseNone) return;
     const NSTimeInterval delay = 0.15;
@@ -238,13 +227,7 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
         self.selectDay(day, rect, addEvent);
         return YES;
     }
-    if (addEvent) return NO;
-    if (point.x < WeekColumnWidth) {
-        if (point.y < HeaderHeight) [self shiftWeek:-1];
-        else if (point.y >= NextWeekTop) [self shiftWeek:1];
-        return YES;
-    }
-    if (point.y < HeaderHeight) {
+    if (!addEvent && point.x >= WeekColumnWidth && point.y < HeaderHeight) {
         [self showFirstWeek:_openingWeek];
         return YES;
     }
@@ -439,7 +422,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     [self addArrangedSubview:_month];
     [NSLayoutConstraint activateConstraints:@[
         [_month.widthAnchor constraintEqualToAnchor:self.widthAnchor],
-        [_month.heightAnchor constraintEqualToConstant:WeekGridBottom + WeekFooterHeight],
+        [_month.heightAnchor constraintEqualToConstant:WeekGridBottom],
     ]];
     return self;
 }
