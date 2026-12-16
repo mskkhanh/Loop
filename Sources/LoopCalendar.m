@@ -440,8 +440,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         name:NSViewBoundsDidChangeNotification object:_list.contentView];
     _listHeight = [_list.heightAnchor constraintEqualToConstant:RowHeight];
     _listHeight.active = YES;
-    NSTextField *listHint = LoopLabel(@"Bấm phải vào ngày để thêm", 10, NSColor.tertiaryLabelColor);
-    _listPage = EventPage(@[_list, listHint]);
+    _listPage = EventPage(@[_list]);
 
     _time = [self field:@"HH:mm"];
     _time.font = [NSFont monospacedDigitSystemFontOfSize:LoopLabelSize weight:NSFontWeightRegular];
