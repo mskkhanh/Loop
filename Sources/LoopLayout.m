@@ -3,6 +3,7 @@
 static const CGFloat InputBackgroundWhite = 0.13;
 
 @interface LoopTaskCell : NSTextFieldCell
+- (NSRect)textRect:(NSRect)rect;
 @end
 
 @implementation LoopTaskCell
@@ -32,7 +33,12 @@ static const CGFloat InputBackgroundWhite = 0.13;
 }
 @end
 
-@implementation LoopTaskField
+// The cell's own placeholder stays on screen under text that an input method has not committed yet
+// (Vietnamese Telex, VNI), so the field draws it as a label and hides it as soon as the editor holds anything.
+@implementation LoopTaskField {
+    NSTextField *_prompt;
+}
+
 + (Class)cellClass { return LoopTaskCell.class; }
 
 - (instancetype)initWithFrame:(NSRect)frame {
@@ -47,8 +53,78 @@ static const CGFloat InputBackgroundWhite = 0.13;
         NSTextFieldCell *cell = (NSTextFieldCell *)self.cell;
         cell.usesSingleLineMode = YES;
         cell.scrollable = YES;
+        _prompt = [NSTextField labelWithString:@""];
+        _prompt.textColor = [NSColor colorWithWhite:1 alpha:0.35];
+        _prompt.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_prompt setAccessibilityElement:NO];
+        [self addSubview:_prompt];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storageChanged:)
+            name:NSTextStorageDidProcessEditingNotification object:nil];
     }
     return self;
+}
+
+- (NSString *)placeholderString { return _prompt.stringValue; }
+
+- (void)setPlaceholderString:(NSString *)placeholder {
+    _prompt.stringValue = placeholder ?: @"";
+    self.accessibilityPlaceholderValue = placeholder;
+}
+
+// The field editor sits inside the field, also when currentEditor does not report it.
+static NSTextView *EditorInside(NSView *view) {
+    for (NSView *child in view.subviews) {
+        if ([child isKindOfClass:NSTextView.class]) return (NSTextView *)child;
+        NSTextView *editor = EditorInside(child);
+        if (editor) return editor;
+    }
+    return nil;
+}
+
+- (NSString *)typedText {
+    NSText *editor = self.currentEditor ?: EditorInside(self);
+    return [(editor ? editor.string : self.stringValue) copy];
+}
+
+- (void)updatePrompt {
+    _prompt.hidden = self.typedText.length > 0;
+}
+
+// Watch the text itself: text put in without the usual change notification still hides the hint.
+- (void)storageChanged:(NSNotification *)notification {
+    // TextKit 2 editors have no layout manager, so compare the storage with the editor's own.
+    NSText *editor = self.currentEditor ?: EditorInside(self);
+    if ([editor isKindOfClass:NSTextView.class] && ((NSTextView *)editor).textStorage == notification.object) {
+        [self updatePrompt];
+    }
+}
+
+- (void)setStringValue:(NSString *)value {
+    [super setStringValue:value];
+    [self updatePrompt];
+}
+
+- (void)textDidEndEditing:(NSNotification *)notification {
+    [super textDidEndEditing:notification];
+    [self updatePrompt];
+}
+
+- (BOOL)abortEditing {
+    BOOL aborted = [super abortEditing];
+    [self updatePrompt];
+    return aborted;
+}
+
+- (void)layout {
+    [super layout];
+    _prompt.font = self.font;
+    _prompt.alignment = self.alignment;
+    _prompt.frame = [(LoopTaskCell *)self.cell textRect:self.bounds];
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    NSView *view = [super hitTest:point];
+    return view == _prompt ? self : view;
 }
 
 - (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsMake(0, 0, 0, 0); }

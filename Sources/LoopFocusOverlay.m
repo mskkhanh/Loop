@@ -3,6 +3,7 @@
 
 static NSString *const ClockPositionKey = @"Focus.clockPosition";
 static const CGFloat PillHeight = 20, PillPadding = 9, PillCornerRadius = 5;
+static NSString *const ClockSeparator = @".";   // between the time of day and the task
 static const NSTimeInterval HoverClickGrace = 0.6;
 
 static NSRect FrameOnScreen(NSRect frame, NSRect bounds) {
@@ -285,19 +286,29 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
 - (void)updateLabel {
     if (!_title) return;
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    if (_showTask && _task.length) {
-        [parts addObject:_task.length > 24 ? [LoopTruncate(_task, 23) stringByAppendingString:@"…"] : _task];
-    }
-    [parts addObject:_title];
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.alignment = NSTextAlignmentCenter;
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *gray = @{NSFontAttributeName: _label.font, NSParagraphStyleAttributeName: style,
+                           NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.55]};
+    NSMutableDictionary *accent = [gray mutableCopy];
+    accent[NSForegroundColorAttributeName] = LoopAccentColor();
+
+    NSMutableArray<NSString *> *lead = [NSMutableArray array];
     if (_showClock) {
         NSDateComponents *time = [NSCalendar.currentCalendar components:NSCalendarUnitHour | NSCalendarUnitMinute
                                                                        fromDate:NSDate.date];
-        [parts addObject:[NSString stringWithFormat:@"%02ld:%02ld", (long)time.hour, (long)time.minute]];
+        [lead addObject:[NSString stringWithFormat:@"%02ld:%02ld", (long)time.hour, (long)time.minute]];
     }
-    NSString *text = [parts componentsJoinedByString:@"  "];
-    if ([text isEqual:_label.stringValue]) return;
-    _label.stringValue = text;
+    if (_showTask && _task.length) {
+        [lead addObject:_task.length > 24 ? [LoopTruncate(_task, 23) stringByAppendingString:@"…"] : _task];
+    }
+    NSString *before = [lead componentsJoinedByString:[ClockSeparator stringByAppendingString:@" "]];
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+        initWithString:before.length ? [before stringByAppendingString:@"  "] : @"" attributes:gray];
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:_title attributes:accent]];
+    if ([text.string isEqual:_label.stringValue]) return;
+    _label.attributedStringValue = text;
     [self place];
 }
 

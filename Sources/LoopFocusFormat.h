@@ -1,4 +1,9 @@
-#import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
+
+// Today in the calendar and the countdown in the clock.
+static inline NSColor *LoopAccentColor(void) {
+    return [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];
+}
 
 static inline NSDate *LoopEventDate(id day, id time) {
     if (![day isKindOfClass:NSString.class] || [day length] != 10 ||

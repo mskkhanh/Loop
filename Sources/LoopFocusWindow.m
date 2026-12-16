@@ -1,6 +1,7 @@
 #import "LoopFocusWindow.h"
 #import "LoopCalendar.h"
 #import "LoopLayout.h"
+#import "LoopSettings.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60, MaxBlockedApps = 8;
@@ -225,6 +226,9 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) NSStackView *settingsPanel;
 @property (nonatomic, strong) NSStackView *generalPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
+@property (nonatomic, strong) LoopSettings *backgroundSettings;
+@property (nonatomic, strong) NSTextField *captureShortcut;
+@property (nonatomic, strong) LoopFocusIconButton *musicButton;
 @property (nonatomic, strong) LoopFocusIconButton *workButton;
 @property (nonatomic, strong) LoopFocusIconButton *breakButton;
 @property (nonatomic, strong) LoopFocusIconButton *settingsButton;
@@ -288,6 +292,8 @@ static NSString *FormatCompact(double seconds) {
     // Only Enter runs the action, not leaving the field (Tab or a click elsewhere).
     ((NSTextFieldCell *)_taskField.cell).sendsActionOnEndEditing = NO;
 
+    _musicButton = [[LoopFocusIconButton alloc] initWithSymbol:@"music.note" label:@"Nhạc"
+        maxMinutes:0 target:self action:@selector(musicClicked)];
     _workButton = [[LoopFocusIconButton alloc] initWithSymbol:@"scope" label:@"Tập trung"
         maxMinutes:MaxWorkMinutes target:self action:@selector(showMinutePresets:)];
     _breakButton = [[LoopFocusIconButton alloc] initWithSymbol:@"cup.and.saucer" label:@"Nghỉ"
@@ -296,7 +302,7 @@ static NSString *FormatCompact(double seconds) {
     _breakButton.tag = NO;
     _settingsButton = [[LoopFocusIconButton alloc] initWithSymbol:@"gearshape" label:@"Cài đặt"
         maxMinutes:0 target:self action:@selector(toggleSettings)];
-    NSStackView *footer = [NSStackView stackViewWithViews:@[_workButton, _breakButton, _settingsButton]];
+    NSStackView *footer = [NSStackView stackViewWithViews:@[_musicButton, _workButton, _breakButton, _settingsButton]];
     footer.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     footer.alignment = NSLayoutAttributeCenterY;
     footer.distribution = NSStackViewDistributionFill;
@@ -311,11 +317,6 @@ static NSString *FormatCompact(double seconds) {
 
     _settingsPanel = [self buildSettings];
     _calendar = [[LoopCalendar alloc] initWithSend:send];
-    __weak LoopFocusWindow *weakSelf = self;
-    _calendar.heightChanged = ^{
-        weakSelf.minimumPageHeight = 0;
-        [weakSelf fit];
-    };
     LoopStyleInput(_taskField);
     [_taskField.heightAnchor constraintEqualToConstant:30].active = YES;
     _timerPanel = [NSStackView stackViewWithViews:@[_taskField, _calendar]];
@@ -393,6 +394,10 @@ static NSString *FormatCompact(double seconds) {
         LoopActiveFieldEditor(self.window) || [self.calendar preventsPointerCloseAtPoint:point];
 }
 
+- (NSRect)musicAnchor {
+    return [self.window convertRectToScreen:[self.musicButton convertRect:self.musicButton.bounds toView:nil]];
+}
+
 #pragma mark Layout
 
 - (NSStackView *)settingsRow:(NSArray<NSView *> *)left right:(NSArray<NSView *> *)right {
@@ -411,9 +416,18 @@ static NSString *FormatCompact(double seconds) {
 - (NSStackView *)buildSettings {
     _pillTask = [self pillSwitch:@"Show task"];
     _pillClock = [self pillSwitch:@"Show time"];
-    _generalPanel = [self settingsRow:@[LoopHeading(_pillTask.accessibilityLabel), _pillTask]
-                                right:@[LoopHeading(_pillClock.accessibilityLabel), _pillClock]];
+    NSStackView *pill = [self settingsRow:@[LoopHeading(_pillTask.accessibilityLabel), _pillTask]
+                                   right:@[LoopHeading(_pillClock.accessibilityLabel), _pillClock]];
+    NSButton *capture = [NSButton buttonWithTitle:@"Chụp" target:self action:@selector(startCapture)];
+    capture.controlSize = NSControlSizeSmall;
+    capture.accessibilityLabel = @"Chụp màn hình";
+    _captureShortcut = [NSTextField labelWithString:@""];
+    _captureShortcut.font = [NSFont systemFontOfSize:11];
+    _captureShortcut.textColor = NSColor.secondaryLabelColor;
+    _captureShortcut.hidden = YES;
+    _generalPanel = LoopPlainGroup(@[pill, LoopRow(@"Chụp màn hình", capture, _captureShortcut)]);
     _statsPanel = [self buildStats];
+    _backgroundSettings = [[LoopSettings alloc] initWithSend:self.send];
     _appsHolder = [NSStackView new];
     _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
     _appsHolder.alignment = NSLayoutAttributeLeading;
@@ -422,10 +436,12 @@ static NSString *FormatCompact(double seconds) {
     NSButton *general = FlatButton([NSButton buttonWithTitle:@"Chung" target:self action:@selector(tabClicked:)]);
     NSButton *stats = FlatButton([NSButton buttonWithTitle:@"Thống kê" target:self action:@selector(tabClicked:)]);
     NSButton *apps = FlatButton([NSButton buttonWithTitle:@"Block Apps" target:self action:@selector(tabClicked:)]);
+    NSButton *background = FlatButton([NSButton buttonWithTitle:@"Tiến trình nền" target:self action:@selector(tabClicked:)]);
     general.tag = LoopFocusTabGeneral;
     stats.tag = LoopFocusTabStatistics;
     apps.tag = LoopFocusTabBlockApps;
-    _settingsTabs = @[general, stats, apps];
+    background.tag = LoopFocusTabBackground;
+    _settingsTabs = @[general, stats, apps, background];
     _addAppButton = FlatButton([LoopChipButton buttonWithImage:SymbolImage(@"plus", @"Thêm app cần chặn", 11)
         target:self action:@selector(chooseApps)]);
     _addAppButton.toolTip = _addAppButton.accessibilityLabel = @"Thêm app cần chặn";
@@ -435,15 +451,16 @@ static NSString *FormatCompact(double seconds) {
     [_addAppButton.widthAnchor constraintEqualToConstant:28].active = YES;
     [_addAppButton.heightAnchor constraintEqualToConstant:24].active = YES;
     NSStackView *row = [NSStackView stackViewWithViews:_settingsTabs];
-    row.spacing = 9;
+    row.spacing = 6;
     row.alignment = NSLayoutAttributeCenterY;
     [row.heightAnchor constraintEqualToConstant:22].active = YES;
 
-    NSStackView *panel = [NSStackView stackViewWithViews:@[row, _generalPanel, _statsPanel, _appsHolder]];
+    NSStackView *panel = [NSStackView stackViewWithViews:@[row, _generalPanel, _statsPanel, _appsHolder, _backgroundSettings]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeLeading;
     panel.spacing = 6;
-    for (NSView *page in @[_generalPanel, _statsPanel, _appsHolder]) {
+    [row.widthAnchor constraintLessThanOrEqualToAnchor:panel.widthAnchor].active = YES;
+    for (NSView *page in @[_generalPanel, _statsPanel, _appsHolder, _backgroundSettings]) {
         [page.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
     }
     return panel;
@@ -533,8 +550,8 @@ static NSString *FormatCompact(double seconds) {
     CGFloat edge = self.abovePill ? NSMinY(frame) : NSMaxY(frame);
     edge = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), edge));
     CGFloat room = self.abovePill ? NSMaxY(bounds) - edge : edge - NSMinY(bounds);
-    // A taller tab can need the other side of the pill, especially if it was dragged.
-    if (!window.isVisible || room < height) {
+    // Keep the scrollable background page on the current side so its tabs stay under the pointer.
+    if (!window.isVisible || (room < height && self.backgroundSettings.hidden)) {
         CGFloat top = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), NSMinY(pill) - PillGap));
         CGFloat bottom = MAX(NSMinY(bounds), MIN(NSMaxY(bounds), NSMaxY(pill) + PillGap));
         CGFloat below = top - NSMinY(bounds), above = NSMaxY(bounds) - bottom;
@@ -627,6 +644,17 @@ static NSString *FormatCompact(double seconds) {
 
 #pragma mark State
 
+- (void)refreshBackgroundSettings:(NSDictionary *)state {
+    [self.backgroundSettings refresh:state[@"widgets"] rules:state[@"rules"] message:state[@"widgetMessage"]];
+    if (!self.backgroundSettings.hidden) [self fit];
+}
+
+- (void)showCaptureShortcut:(NSString *)shortcut {
+    self.captureShortcut.stringValue = shortcut;
+    self.captureShortcut.hidden = !shortcut.length;
+    if (!self.generalPanel.hidden) [self fit];
+}
+
 - (void)refresh:(NSDictionary *)state {
     self.state = state;
     // Keep local edits while asynchronous replies arrive.
@@ -671,6 +699,16 @@ static NSString *FormatCompact(double seconds) {
 
 #pragma mark Actions
 
+- (void)musicClicked {
+    [self.calendar closePopover];
+    [self.window makeFirstResponder:self.window.initialFirstResponder];
+    if (self.toggleMusic) self.toggleMusic();
+}
+
+- (void)startCapture {
+    self.send(@{@"command": @"capture"});
+}
+
 - (void)pillChanged:(NSSwitch *)sender {
     self.send(@{@"command": @"focusPill", @"task": @(self.pillTask.state == NSControlStateValueOn),
                 @"clock": @(self.pillClock.state == NSControlStateValueOn)});
@@ -699,7 +737,8 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (void)showTab:(LoopFocusTab)tab {
-    if (tab < LoopFocusTabTimer || tab > LoopFocusTabBlockApps) return;
+    if (tab < LoopFocusTabTimer || tab > LoopFocusTabBackground) return;
+    if (!self.window.isVisible) [self.calendar resetWeeks];
     BOOL timer = tab == LoopFocusTabTimer;
     if (!timer && self.taskField.currentEditor) {
         [self.window makeFirstResponder:self.window.initialFirstResponder];
@@ -717,8 +756,10 @@ static NSString *FormatCompact(double seconds) {
     self.generalPanel.hidden = tab != LoopFocusTabGeneral;
     self.statsPanel.hidden = tab != LoopFocusTabStatistics;
     self.appsHolder.hidden = tab != LoopFocusTabBlockApps;
+    self.backgroundSettings.hidden = tab != LoopFocusTabBackground;
     [self fit];
     [self.scroll.documentView scrollPoint:NSZeroPoint];
+    if (tab == LoopFocusTabBackground) self.send(@{@"command": @"backgroundSettings"});
 }
 
 - (void)showMinutePresets:(LoopFocusIconButton *)sender {
@@ -806,6 +847,11 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification {
+    if (notification.object == self.taskField) self.send(@{@"command": @"focusTask", @"task": self.taskField.stringValue});
+}
+
+// Also saved when editing ends, in case an input method changed the text without announcing it.
+- (void)controlTextDidEndEditing:(NSNotification *)notification {
     if (notification.object == self.taskField) self.send(@{@"command": @"focusTask", @"task": self.taskField.stringValue});
 }
 

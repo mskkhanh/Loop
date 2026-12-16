@@ -2,44 +2,79 @@
 #import "LoopFocusFormat.h"
 #import "LoopLayout.h"
 
-static const CGFloat HeaderHeight = 24, WeekdayHeight = 16, DayHeight = 27;
+static const CGFloat HeaderHeight = 24, WeekdayHeight = 16, DayHeight = 27, WeekColumnWidth = 48;
+static const NSInteger WeekRows = 6;
+static const NSCalendarUnit DateUnits = NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay;
 static const CGFloat PopoverWidth = 270, PopoverPadding = 12, RowHeight = 26;
 static const NSUInteger VisibleEvents = 6;
 
 static NSCalendar *Calendar(void) {
-    NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierISO8601];
     calendar.timeZone = NSTimeZone.localTimeZone;
     return calendar;
 }
 
-static NSString *DateKey(NSDateComponents *month, NSInteger day) {
-    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)month.year, (long)month.month, (long)day];
+static NSString *DateKey(NSDateComponents *day) {
+    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)day.year, (long)day.month, (long)day.day];
 }
 
-static NSDate *CurrentMonth(void) {
-    NSDate *firstDay;
-    [Calendar() rangeOfUnit:NSCalendarUnitMonth startDate:&firstDay interval:NULL forDate:NSDate.date];
-    return firstDay;
+static NSDate *FirstWeekOfMonth(NSCalendar *calendar, NSDate *date) {
+    NSDate *firstDay, *firstWeek;
+    [calendar rangeOfUnit:NSCalendarUnitMonth startDate:&firstDay interval:NULL forDate:date];
+    [calendar rangeOfUnit:NSCalendarUnitWeekOfYear startDate:&firstWeek interval:NULL forDate:firstDay];
+    return firstWeek;
 }
 
-@interface LoopMonthView : NSView
-@property (nonatomic, strong) NSDate *month;
+@interface LoopCalendarButton : NSButton
+@end
+
+@implementation LoopCalendarButton
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
+- (void)mouseEntered:(NSEvent *)event { self.contentTintColor = NSColor.labelColor; }
+- (void)mouseExited:(NSEvent *)event { self.contentTintColor = NSColor.tertiaryLabelColor; }
+@end
+
+static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGFloat size, id target, SEL action) {
+    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:size
+        weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
+    NSImage *image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
+        imageWithSymbolConfiguration:configuration];
+    LoopCalendarButton *button = [LoopCalendarButton buttonWithImage:image target:target action:action];
+    button.bordered = NO;
+    button.accessibilityLabel = label;
+    button.contentTintColor = NSColor.tertiaryLabelColor;
+    [button addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveAlways owner:button userInfo:nil]];
+    return button;
+}
+
+@interface LoopWeekView : NSView
 @property (nonatomic, copy) NSString *selectedDay;
 @property (nonatomic, copy) NSSet<NSString *> *markedDays;
 @property (nonatomic, copy) void (^selectDay)(NSString *, NSRect);
-- (CGFloat)monthHeight;
+- (void)resetWeeks;
 - (BOOL)handleClickAtPoint:(NSPoint)point;
 @end
 
-@implementation LoopMonthView {
+@implementation LoopWeekView {
+    NSDate *_firstWeek, *_openingWeek;
     CGFloat _scrollDelta;
-    NSTimeInterval _lastScroll, _lastMonthScroll;
-    BOOL _scrolledMonth;
+    NSTimeInterval _lastScroll, _lastWeekScroll;
+    BOOL _scrolledWeek;
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
+        _firstWeek = _openingWeek = FirstWeekOfMonth(Calendar(), NSDate.date);
+        NSButton *previous = CalendarAction(@"chevron.up", @"Lùi một tuần", 9, self, @selector(weekClicked:));
+        NSButton *next = CalendarAction(@"chevron.down", @"Tiến một tuần", 9, self, @selector(weekClicked:));
+        previous.tag = -1;
+        next.tag = 1;
+        previous.frame = NSMakeRect(0, 0, WeekColumnWidth / 2, HeaderHeight);
+        next.frame = NSOffsetRect(previous.frame, WeekColumnWidth / 2, 0);
+        [self addSubview:previous];
+        [self addSubview:next];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dayChanged:)
             name:NSCalendarDayChangedNotification object:nil];
     }
@@ -51,56 +86,57 @@ static NSDate *CurrentMonth(void) {
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 
-- (NSInteger)firstColumn {
-    return ([Calendar() component:NSCalendarUnitWeekday fromDate:self.month] + 5) % 7;
-}
-
-- (NSUInteger)dayCount {
-    return [Calendar() rangeOfUnit:NSCalendarUnitDay inUnit:NSCalendarUnitMonth forDate:self.month].length;
-}
-
-- (CGFloat)monthHeight {
-    NSUInteger weeks = (self.firstColumn + self.dayCount + 6) / 7;
-    return HeaderHeight + WeekdayHeight + weeks * DayHeight;
-}
+- (CGFloat)dayColumnWidth { return (NSWidth(self.bounds) - WeekColumnWidth) / 7; }
 
 - (void)drawRect:(NSRect)dirtyRect {
     NSCalendar *calendar = Calendar();
-    NSDateComponents *month = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:self.month];
-    NSDateComponents *today = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay
-                                          fromDate:NSDate.date];
-    NSString *todayKey = DateKey(today, today.day);
+    // The third row's Thursday determines the heading.
+    NSDate *thursday = [calendar dateByAddingUnit:NSCalendarUnitDay value:2 * 7 + 3 toDate:_firstWeek options:0];
+    NSDateComponents *month = [calendar components:DateUnits fromDate:thursday];
+    NSString *todayKey = DateKey([calendar components:DateUnits fromDate:NSDate.date]);
     NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
     center.alignment = NSTextAlignmentCenter;
     NSDictionary *normal = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular],
                              NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: center};
     NSMutableDictionary *current = [normal mutableCopy];
-    NSColor *todayColor = [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];
+    NSColor *todayColor = LoopAccentColor();
     current[NSForegroundColorAttributeName] = todayColor;
+    NSMutableDictionary *adjacent = [normal mutableCopy];
+    adjacent[NSForegroundColorAttributeName] = NSColor.tertiaryLabelColor;
     NSDictionary *muted = @{NSFontAttributeName: [NSFont systemFontOfSize:10],
                             NSForegroundColorAttributeName: NSColor.secondaryLabelColor, NSParagraphStyleAttributeName: center};
-    CGFloat width = NSWidth(self.bounds), column = width / 7;
+    NSMutableDictionary *weekNumber = [muted mutableCopy];
+    weekNumber[NSForegroundColorAttributeName] = NSColor.tertiaryLabelColor;
+    CGFloat width = NSWidth(self.bounds), columnWidth = self.dayColumnWidth;
     NSString *heading = [NSString stringWithFormat:@"Tháng %ld %ld", (long)month.month, (long)month.year];
     [heading drawInRect:NSMakeRect(0, 4, width, HeaderHeight - 4) withAttributes:normal];
-    NSArray *weekdays = @[@"T2", @"T3", @"T4", @"T5", @"T6", @"T7", @"CN"];
-    for (NSUInteger i = 0; i < weekdays.count; i++) {
-        [weekdays[i] drawInRect:NSMakeRect(i * column, HeaderHeight, column, WeekdayHeight) withAttributes:muted];
+    [@"Tuần" drawInRect:NSMakeRect(0, HeaderHeight, WeekColumnWidth, WeekdayHeight) withAttributes:muted];
+    NSArray<NSString *> *weekdays = @[@"T2", @"T3", @"T4", @"T5", @"T6", @"T7", @"CN"];
+    for (NSInteger column = 0; column < 7; column++) {
+        CGFloat x = WeekColumnWidth + column * columnWidth;
+        [weekdays[column] drawInRect:NSMakeRect(x, HeaderHeight, columnWidth, WeekdayHeight) withAttributes:muted];
     }
-    NSInteger first = self.firstColumn, days = (NSInteger)self.dayCount;
-    for (NSInteger day = 1; day <= days; day++) {
-        NSInteger slot = first + day - 1;
-        CGFloat x = (slot % 7) * column, y = HeaderHeight + WeekdayHeight + (slot / 7) * DayHeight;
-        NSString *key = DateKey(month, day);
-        BOOL isToday = [todayKey isEqual:key];
-        if ([self.selectedDay isEqual:key]) {
-            [[NSColor colorWithWhite:1 alpha:0.1] setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + column / 2 - 11, y + 2, 22, 22)] fill];
-        }
-        [[NSString stringWithFormat:@"%ld", (long)day] drawInRect:NSMakeRect(x, y + 5, column, 15)
-                                                   withAttributes:isToday ? current : normal];
-        if ([self.markedDays containsObject:key]) {
-            [(isToday ? todayColor : NSColor.secondaryLabelColor) setFill];
-            [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x + column / 2 - 1.5, y + 19, 3, 3)] fill];
+    for (NSInteger row = 0; row < WeekRows; row++) {
+        CGFloat y = HeaderHeight + WeekdayHeight + row * DayHeight;
+        NSDate *monday = [calendar dateByAddingUnit:NSCalendarUnitDay value:row * 7 toDate:_firstWeek options:0];
+        NSInteger week = [calendar component:NSCalendarUnitWeekOfYear fromDate:monday];
+        [@(week).stringValue drawInRect:NSMakeRect(0, y + 6, WeekColumnWidth, 15) withAttributes:weekNumber];
+        for (NSInteger column = 0; column < 7; column++) {
+            CGFloat x = WeekColumnWidth + column * columnWidth, midX = x + columnWidth / 2;
+            NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:row * 7 + column toDate:_firstWeek options:0];
+            NSDateComponents *day = [calendar components:DateUnits fromDate:date];
+            NSString *key = DateKey(day);
+            BOOL isToday = [todayKey isEqual:key], inMonth = day.month == month.month && day.year == month.year;
+            if ([self.selectedDay isEqual:key]) {
+                [[NSColor colorWithWhite:1 alpha:0.1] setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(midX - 11, y + 2, 22, 22)] fill];
+            }
+            NSDictionary *style = isToday ? current : (inMonth ? normal : adjacent);
+            [@(day.day).stringValue drawInRect:NSMakeRect(x, y + 5, columnWidth, 15) withAttributes:style];
+            if ([self.markedDays containsObject:key]) {
+                [(isToday ? todayColor : NSColor.secondaryLabelColor) setFill];
+                [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(midX - 1.5, y + 19, 3, 3)] fill];
+            }
         }
     }
 }
@@ -109,12 +145,25 @@ static NSDate *CurrentMonth(void) {
     [self handleClickAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
 }
 
-- (void)showMonth:(NSDate *)month {
-    if ([self.month isEqual:month]) return;
-    self.month = month;
+- (void)showFirstWeek:(NSDate *)week {
+    if ([_firstWeek isEqual:week]) return;
+    _firstWeek = week;
     self.selectDay(@"", NSZeroRect);
     self.needsDisplay = YES;
 }
+
+- (void)resetWeeks {
+    _openingWeek = FirstWeekOfMonth(Calendar(), NSDate.date);
+    [self showFirstWeek:_openingWeek];
+}
+
+- (void)shiftWeek:(NSInteger)step {
+    NSCalendar *calendar = Calendar();
+    NSDate *week = [calendar dateByAddingUnit:NSCalendarUnitDay value:step * 7 toDate:_firstWeek options:0];
+    [self showFirstWeek:[calendar startOfDayForDate:week]];
+}
+
+- (void)weekClicked:(NSButton *)sender { [self shiftWeek:sender.tag]; }
 
 - (void)scrollWheel:(NSEvent *)event {
     if (event.momentumPhase != NSEventPhaseNone) return;
@@ -123,13 +172,13 @@ static NSDate *CurrentMonth(void) {
     BOOL boundary = (phase & (NSEventPhaseMayBegin | NSEventPhaseEnded | NSEventPhaseCancelled)) != 0;
     BOOL newBurst = phase == NSEventPhaseNone && event.timestamp - _lastScroll >= delay;
     if (boundary || phase == NSEventPhaseBegan || newBurst) {
-        _scrolledMonth = NO;
+        _scrolledWeek = NO;
         _scrollDelta = 0;
     }
     if (boundary) return;
     _lastScroll = event.timestamp;
     BOOL gesture = event.hasPreciseScrollingDeltas || phase != NSEventPhaseNone;
-    if (gesture && _scrolledMonth) return;
+    if (gesture && _scrolledWeek) return;
 
     CGFloat delta = event.scrollingDeltaY;
     if (!delta) return;
@@ -138,33 +187,31 @@ static NSDate *CurrentMonth(void) {
         if (fabs(_scrollDelta) < 12) return;
         delta = _scrollDelta;
     }
-    if (event.timestamp - _lastMonthScroll < delay) return;
+    if (event.timestamp - _lastWeekScroll < delay) return;
     _scrollDelta = 0;
-    _scrolledMonth = gesture;
-    _lastMonthScroll = event.timestamp;
-    NSDate *month = [Calendar() dateByAddingUnit:NSCalendarUnitMonth value:delta < 0 ? 1 : -1
-                                         toDate:self.month options:0];
-    [self showMonth:month];
+    _scrolledWeek = gesture;
+    _lastWeekScroll = event.timestamp;
+    [self shiftWeek:delta < 0 ? 1 : -1];
 }
 
 - (BOOL)handleClickAtPoint:(NSPoint)point {
     if (!NSPointInRect(point, self.visibleRect)) return NO;
-    CGFloat width = NSWidth(self.bounds), columnWidth = width / 7;
     if (point.y < HeaderHeight) {
-        [self showMonth:CurrentMonth()];
-        return YES;
-    } else if (point.y >= HeaderHeight + WeekdayHeight) {
-        NSInteger row = (NSInteger)((point.y - HeaderHeight - WeekdayHeight) / DayHeight);
-        NSInteger column = (NSInteger)(point.x * 7 / width);
-        NSInteger day = row * 7 + column - self.firstColumn + 1;
-        if (column < 0 || column >= 7 || day < 1 || day > (NSInteger)self.dayCount) return NO;
-        NSDateComponents *month = [Calendar() components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:self.month];
-        NSRect rect = NSMakeRect(column * columnWidth, HeaderHeight + WeekdayHeight + row * DayHeight,
-                                 columnWidth, DayHeight);
-        self.selectDay(DateKey(month, day), NSInsetRect(rect, MAX(0, (columnWidth - 24) / 2), 2));
+        if (point.x < WeekColumnWidth) [self shiftWeek:point.x < WeekColumnWidth / 2 ? -1 : 1];
+        else [self showFirstWeek:_openingWeek];
         return YES;
     }
-    return NO;
+    if (point.x < WeekColumnWidth) return YES;
+    if (point.y < HeaderHeight + WeekdayHeight) return NO;
+    CGFloat columnWidth = self.dayColumnWidth;
+    NSInteger row = (NSInteger)((point.y - HeaderHeight - WeekdayHeight) / DayHeight);
+    NSInteger column = (NSInteger)((point.x - WeekColumnWidth) / columnWidth);
+    NSCalendar *calendar = Calendar();
+    NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:row * 7 + column toDate:_firstWeek options:0];
+    NSRect rect = NSMakeRect(WeekColumnWidth + column * columnWidth, HeaderHeight + WeekdayHeight + row * DayHeight,
+                             columnWidth, DayHeight);
+    self.selectDay(DateKey([calendar components:DateUnits fromDate:date]), NSInsetRect(rect, MAX(0, (columnWidth - 24) / 2), 2));
+    return YES;
 }
 @end
 
@@ -186,15 +233,6 @@ static NSDate *CurrentMonth(void) {
 - (void)mouseExited:(NSEvent *)event { self.pointerMoved(); }
 @end
 
-@interface LoopEventButton : NSButton
-@end
-
-@implementation LoopEventButton
-- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
-- (void)mouseEntered:(NSEvent *)event { self.contentTintColor = NSColor.labelColor; }
-- (void)mouseExited:(NSEvent *)event { self.contentTintColor = NSColor.tertiaryLabelColor; }
-@end
-
 static NSTextField *EventLabel(NSString *text, NSColor *color) {
     NSTextField *label = [NSTextField labelWithString:text];
     label.font = [NSFont systemFontOfSize:11];
@@ -210,20 +248,6 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     return page;
 }
 
-static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString *identifier, id target, SEL action) {
-    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:11
-        weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
-    NSImage *image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
-        imageWithSymbolConfiguration:configuration];
-    LoopEventButton *button = [LoopEventButton buttonWithImage:image target:target action:action];
-    button.bordered = NO;
-    button.identifier = identifier;
-    button.accessibilityLabel = label;
-    [button addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect | NSTrackingActiveAlways owner:button userInfo:nil]];
-    return button;
-}
-
 @interface LoopEventRow : NSView
 @property (nonatomic, copy, readonly) NSString *notes;
 - (instancetype)initWithEvent:(NSDictionary *)event width:(CGFloat)width target:(id)target;
@@ -231,7 +255,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 @end
 
 @implementation LoopEventRow {
-    LoopEventButton *_edit, *_remove;
+    NSButton *_edit, *_remove;
 }
 
 - (instancetype)initWithEvent:(NSDictionary *)event width:(CGFloat)width target:(id)target {
@@ -252,8 +276,9 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     [self addSubview:title];
     _notes = [event[@"notes"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 
-    _edit = EventAction(@"pencil", [@"Sửa " stringByAppendingString:event[@"title"]], event[@"id"], target, @selector(editEvent:));
-    _remove = EventAction(@"xmark", [@"Xoá " stringByAppendingString:event[@"title"]], event[@"id"], target, @selector(deleteEvent:));
+    _edit = CalendarAction(@"pencil", [@"Sửa " stringByAppendingString:event[@"title"]], 11, target, @selector(editEvent:));
+    _remove = CalendarAction(@"xmark", [@"Xoá " stringByAppendingString:event[@"title"]], 11, target, @selector(deleteEvent:));
+    _edit.identifier = _remove.identifier = event[@"id"];
     _edit.frame = NSMakeRect(editX, 3, buttonWidth, 20);
     _remove.frame = NSMakeRect(width - buttonWidth, 3, buttonWidth, 20);
     [self addSubview:_edit];
@@ -274,8 +299,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 @end
 
 @implementation LoopCalendar {
-    LoopMonthView *_month;
-    NSLayoutConstraint *_monthHeight;
+    LoopWeekView *_month;
     NSPopover *_popover;
     id _popoverMonitor, _outsideMonitor;
     LoopEventDetail *_detail;
@@ -304,19 +328,19 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     self.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.alignment = NSLayoutAttributeLeading;
 
-    _month = [LoopMonthView new];
-    _month.month = CurrentMonth();
-    _month.accessibilityLabel = @"Lịch tháng";
+    _month = [LoopWeekView new];
+    _month.accessibilityLabel = @"Lịch";
     __weak LoopCalendar *weakSelf = self;
     _month.selectDay = ^(NSString *day, NSRect rect) { [weakSelf select:day relativeTo:rect]; };
     [self addArrangedSubview:_month];
-    _monthHeight = [_month.heightAnchor constraintEqualToConstant:_month.monthHeight];
     [NSLayoutConstraint activateConstraints:@[
         [_month.widthAnchor constraintEqualToAnchor:self.widthAnchor],
-        _monthHeight,
+        [_month.heightAnchor constraintEqualToConstant:HeaderHeight + WeekdayHeight + WeekRows * DayHeight],
     ]];
     return self;
 }
+
+- (void)resetWeeks { [_month resetWeeks]; }
 
 - (void)dealloc {
     [self stopMonitoringPopover];
@@ -361,7 +385,10 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     NSStackView *row = [NSStackView stackViewWithViews:@[_back, _time, [NSView new], _save]];
     row.spacing = 6;
     row.alignment = NSLayoutAttributeCenterY;
-    _form = EventPage(@[row, _title, _notes, _hint]);
+    _form = EventPage(@[_title, _notes, row, _hint]);
+    _form.spacing = 8;
+    _title.nextKeyView = _notes;
+    _notes.nextKeyView = _time;
     _form.hidden = YES;
 
     _detail = [LoopEventDetail new];
@@ -398,7 +425,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 }
 
 - (NSButton *)inputButton:(NSString *)title width:(CGFloat)width action:(SEL)action {
-    NSButton *button = [LoopEventButton buttonWithTitle:title target:self action:action];
+    NSButton *button = [LoopCalendarButton buttonWithTitle:title target:self action:action];
     button.bordered = NO;
     button.font = [NSFont systemFontOfSize:11];
     LoopStyleInput(button);
@@ -432,11 +459,6 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 - (void)select:(NSString *)day relativeTo:(NSRect)rect {
     if (!day.length || [_month.selectedDay isEqual:day]) {
         [_popover close];
-        CGFloat height = _month.monthHeight;
-        if (height != _monthHeight.constant) {
-            _monthHeight.constant = height;
-            if (self.heightChanged) self.heightChanged();
-        }
         return;
     }
     if (!_popover) [self buildPopover];
@@ -471,8 +493,10 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     window.level = MAX(window.level, _month.window.level + 1);
     window.acceptsMouseMovedEvents = YES;
     window.initialFirstResponder = _form.hidden ? (NSView *)_detail : _title;
-    [window makeFirstResponder:window.initialFirstResponder];
+    // The app is active and the window is key before a field starts editing, so typing reaches that field.
+    if (!NSApp.isActive) [NSApp activateIgnoringOtherApps:YES];
     [window makeKeyWindow];
+    [window makeFirstResponder:window.initialFirstResponder];
 
     if (_popoverMonitor) return;
     NSEventMask clicks = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
@@ -713,9 +737,8 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 }
 
 - (NSArray<NSString *> *)formValues {
-    return @[[(_time.currentEditor.string ?: _time.stringValue) copy],
-             [(_title.currentEditor.string ?: _title.stringValue) copy],
-             [(_notes.currentEditor.string ?: _notes.stringValue) copy]];
+    return @[((LoopTaskField *)_time).typedText, ((LoopTaskField *)_title).typedText,
+             ((LoopTaskField *)_notes).typedText];
 }
 
 - (void)showHint:(NSString *)hint {
@@ -726,14 +749,23 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 
 - (void)saveEvent:(id)sender {
     if (_submitted || _form.hidden || !_month.selectedDay.length) return;
+    // Take what is on screen, then finish editing and keep exactly that in the fields.
+    NSTextView *editor = LoopActiveFieldEditor(_detail.window);
+    if (editor.hasMarkedText) [editor unmarkText];
     NSArray<NSString *> *values = [self formValues];
+    [_detail.window makeFirstResponder:_detail];
+    NSArray<NSTextField *> *fields = @[_time, _title, _notes];
+    for (NSUInteger i = 0; i < fields.count; i++) fields[i].stringValue = values[i];
     NSString *time = values[0], *title = values[1], *notes = values[2];
     NSString *hint = nil;
     if (!LoopEventDate(_month.selectedDay, time)) hint = @"Nhập giờ theo dạng HH:mm.";
     else if (![title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length) hint = @"Nhập tên sự kiện.";
     else if (!_editingID && _events.count >= 200) hint = @"Chỉ lưu tối đa 200 sự kiện.";
     [self showHint:hint];
-    if (hint) return;
+    if (hint) {
+        [_detail.window makeFirstResponder:LoopEventDate(_month.selectedDay, time) ? _title : _time];
+        return;
+    }
     _submitted = values;
     _save.enabled = NO;
     NSMutableDictionary *request = [@{@"command": _editingID ? @"focusEventUpdate" : @"focusEventAdd",

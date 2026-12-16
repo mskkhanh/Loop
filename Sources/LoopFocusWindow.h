@@ -7,13 +7,18 @@ typedef NS_ENUM(NSInteger, LoopFocusTab) {
     LoopFocusTabGeneral,
     LoopFocusTabStatistics,
     LoopFocusTabBlockApps,
+    LoopFocusTabBackground,
 };
 
 // The Pomodoro window: countdown, durations, blocked apps and statistics. Loop itself keeps the timer.
 @interface LoopFocusWindow : NSWindowController
 @property (nonatomic) NSRect pillFrame;
+@property (nonatomic, readonly) NSRect musicAnchor;
+@property (nonatomic, copy, nullable) void (^toggleMusic)(void);
 - (instancetype)initWithAnchor:(NSRect)anchor send:(void (^)(NSDictionary *))send close:(void (^)(void))close;
 - (void)refresh:(NSDictionary *)state;
+- (void)refreshBackgroundSettings:(NSDictionary *)state;
+- (void)showCaptureShortcut:(NSString *)shortcut;
 - (void)hide;
 - (BOOL)containsPointer:(NSPoint)point;
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point;

@@ -3,6 +3,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface LoopTaskField : NSTextField
+// What is on screen: the editor's text while there is one, even if the cell has not been told about it.
+@property (nonatomic, readonly) NSString *typedText;
 @end
 
 // Shared pieces of the dark settings-style windows: a small heading, a rounded group of rows and a row.

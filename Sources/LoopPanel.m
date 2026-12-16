@@ -5,7 +5,6 @@
 #import "LoopCaptureStatus.h"
 #import "LoopChannel.h"
 #import "LoopFocusWindow.h"
-#import "LoopSettings.h"
 
 static const CGFloat PanelWidth = 318;
 static const CGFloat RowHeight = 32;
@@ -172,7 +171,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, copy) void (^send)(NSDictionary *);
 @property (nonatomic, copy) void (^resize)(NSSize);
 @property (nonatomic, copy) void (^showPicker)(void);
-@property (nonatomic, copy) void (^showSettings)(void);
+@property (nonatomic, copy) void (^showFocus)(void);
 @property (nonatomic, strong) TrackTable *table;
 @property (nonatomic, strong) NSScrollView *scroll;
 @property (nonatomic, strong) NSTextField *emptyLabel;
@@ -181,7 +180,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @property (nonatomic, strong) NSButton *playButton;
 @property (nonatomic, strong) NSButton *modeButton;
 @property (nonatomic, copy) NSArray<NSDictionary *> *tracks;
-@property (nonatomic, readonly) BOOL showingMenu;
+@property (nonatomic, strong, nullable) NSMenu *trackingMenu;
 @property (nonatomic, readonly) BOOL draggingTrack;
 - (void)refresh;
 @end
@@ -437,17 +436,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 - (void)showOptions:(NSButton *)sender {
     NSMenu *menu = [NSMenu new];
-    NSMenuItem *capture = [menu addItemWithTitle:@"Chụp màn hình…"
-                                       action:@selector(startCapture) keyEquivalent:@""];
-    capture.image = Icon(@"viewfinder");
-    capture.target = self;
     NSMenuItem *focus = [menu addItemWithTitle:@"Pomodoro…"
                                         action:@selector(openFocus) keyEquivalent:@""];
     focus.image = Icon(@"timer");
     focus.target = self;
-    NSMenuItem *settings = [menu addItemWithTitle:@"Tiến trình nền…"
-                                        action:@selector(openBackgroundSettings) keyEquivalent:@""];
-    settings.target = self;
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *restore = [menu addItemWithTitle:@"Khôi phục âm nền có sẵn"
                                          action:@selector(restoreSounds) keyEquivalent:@""];
@@ -459,22 +451,13 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)showMenu:(NSMenu *)menu fromButton:(NSButton *)button {
-    _showingMenu = YES;
+    self.trackingMenu = menu;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:button];
-    _showingMenu = NO;
+    self.trackingMenu = nil;
 }
 
 - (void)openFocus {
-    [self.view.window orderOut:nil];
-    [self sendCommand:@{@"command": @"focusShow"}];
-}
-
-- (void)openBackgroundSettings {
-    if (self.showSettings) self.showSettings();
-}
-
-- (void)startCapture {
-    [self sendCommand:@{@"command": @"capture"}];
+    if (self.showFocus) self.showFocus();
 }
 
 - (void)restoreSounds {
@@ -496,23 +479,32 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @end
 
 @interface LoopWindow : NSPanel
+@property (nonatomic, copy, nullable) void (^dismiss)(void);
 @end
 
 @implementation LoopWindow
 - (BOOL)canBecomeKeyWindow { return YES; }
-- (void)cancelOperation:(id)sender { [NSApp terminate:nil]; }
+- (void)cancelOperation:(id)sender {
+    if (self.dismiss) self.dismiss();
+    else [NSApp terminate:nil];
+}
+
+- (void)sendEvent:(NSEvent *)event {
+    if (self.dismiss && event.type == NSEventTypeKeyDown && event.keyCode == 53) [self cancelOperation:nil];
+    else [super sendEvent:event];
+}
 @end
 
-@interface LoopPanelApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@interface LoopPanelApp : NSObject <NSApplicationDelegate>
 @property (nonatomic) NSRect anchor;
-@property (nonatomic) BOOL focusOnly;   // opened from the clock under the notch: only the Pomodoro window
+@property (nonatomic) BOOL focusMode;
 @property (nonatomic, strong) LoopWindow *window;
 @property (nonatomic, strong) LoopPanel *controller;
 @property (nonatomic, strong) LoopChannel *channel;
-@property (nonatomic, strong, nullable) LoopSettings *settings;
 @property (nonatomic, strong, nullable) LoopFocusWindow *focusWindow;
 @property (nonatomic, strong, nullable) NSOpenPanel *picker;
-@property (nonatomic, strong, nullable) id monitor;
+@property (nonatomic, strong, nullable) id globalClickMonitor;
+@property (nonatomic, strong, nullable) id localClickMonitor;
 @property (nonatomic, strong, nullable) NSTimer *pointerTimer;
 @property (nonatomic) BOOL pointerWasInside;
 @property (nonatomic, strong) NSNumber *focusPresentation;
@@ -531,39 +523,34 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
             [NSApp terminate:nil];
             return;
         }
-        if (app.focusOnly) {
-            if (state[@"pillFrame"]) app.focusWindow.pillFrame = NSRectFromString(state[@"pillFrame"]);
-            if (state[@"focus"]) [app.focusWindow refresh:state[@"focus"]];
-            if (state[@"show"]) [app showFocusWindow:state];
-            else if ([state[@"hide"] boolValue]) [app.focusWindow.window close];
-            return;
+        if (state[@"tracks"]) {
+            app.controller.state = state;
+            if (!app.focusMode && !app.window.contentViewController) {
+                [app showMusic];
+                [app watchPointer];
+            } else [app.controller refresh];
         }
-        NSArray *widgets = state[@"widgets"];
-        NSArray *rules = state[@"rules"];
-        if (widgets || rules) {
-            [app.settings refresh:widgets rules:rules message:state[@"widgetMessage"]];
-            return;
+        if (state[@"widgets"] || state[@"rules"] || state[@"widgetMessage"]) {
+            [app.focusWindow refreshBackgroundSettings:state];
         }
-        app.controller.state = state;
-        if (!app.window.contentViewController) {
-            app.window.contentViewController = app.controller;
-            [app.controller refresh];
-            app.window.initialFirstResponder = app.controller.table;
-            [app presentWindow];
-            [app monitorOutsideClicks];
-            [app watchPointer];
-        } else {
-            [app.controller refresh];
-        }
+        if (state[@"captureShortcut"]) [app.focusWindow showCaptureShortcut:state[@"captureShortcut"]];
+        if (state[@"pillFrame"]) app.focusWindow.pillFrame = NSRectFromString(state[@"pillFrame"]);
+        if (state[@"focus"]) [app.focusWindow refresh:state[@"focus"]];
+        if (state[@"show"]) [app showFocusWindow:state];
+        else if ([state[@"hide"] boolValue]) [app.focusWindow.window close];
     }];
-    if (self.focusOnly) {
+    if (self.focusMode) {
         self.focusWindow = [[LoopFocusWindow alloc] initWithAnchor:self.anchor send:^(NSDictionary *request) {
             [weakSelf.channel send:request];
         } close:^{
             [weakSelf hideFocusWindow];
         }];
         self.focusWindow.window.level = NSFloatingWindowLevel;
-        return;
+        self.focusWindow.toggleMusic = ^{
+            LoopPanelApp *app = weakSelf;
+            if (app.window.isVisible || app.picker) [app dismissMusic];
+            else [app showMusic];
+        };
     }
 
     self.window = [[LoopWindow alloc] initWithContentRect:NSMakeRect(0, 0, PanelWidth, 220)
@@ -584,14 +571,49 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.controller.resize = ^(NSSize size) { [weakSelf placeWindow:size]; };
     self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
     self.controller.showPicker = ^{ [weakSelf chooseFile]; };
-    self.controller.showSettings = ^{ [weakSelf showBackgroundSettings]; };
+    self.controller.showFocus = ^{
+        LoopPanelApp *app = weakSelf;
+        if (app.focusMode) [app dismissMusic];
+        else {
+            [app.window orderOut:nil];
+            [app.channel send:@{@"command": @"focusShow"}];
+        }
+    };
+    if (self.focusMode) self.window.dismiss = ^{ [weakSelf dismissMusic]; };
     [self.channel send:@{@"ready": @YES}];
+}
+
+- (void)showMusic {
+    if (!self.window.contentViewController) {
+        self.window.contentViewController = self.controller;
+        self.window.initialFirstResponder = self.controller.table;
+        [self monitorOutsideClicks];
+    }
+    [self.controller refresh];
+    [self presentWindow];
+}
+
+- (void)dismissMusic {
+    [self.controller.trackingMenu cancelTracking];
+    NSOpenPanel *picker = self.picker;
+    self.picker = nil;
+    [picker cancel:nil];
+    BOOL wasKey = self.window.isKeyWindow;
+    [self.window orderOut:nil];
+    if (wasKey && NSApp.isActive) [self.focusWindow.window makeKeyWindow];
+    // Explicit dismissal leaves Pomodoro open even when the pointer is over the list or another app.
+    self.pointerWasInside = [self.focusWindow containsPointer:NSEvent.mouseLocation];
 }
 
 - (void)presentWindow {
     [self.window orderFrontRegardless];
     [self.window makeKeyWindow];
-    self.pointerWasInside = NSPointInRect(NSEvent.mouseLocation, self.window.frame);
+    NSPoint point = NSEvent.mouseLocation;
+    self.pointerWasInside = NSPointInRect(point, self.window.frame) || [self.focusWindow containsPointer:point];
+}
+
+- (BOOL)musicIsBusy {
+    return self.picker || self.controller.trackingMenu || self.controller.draggingTrack;
 }
 
 - (void)watchPointer {
@@ -600,11 +622,11 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     // This leaves enough room to move from the menu bar icon to the list.
     self.pointerTimer = [NSTimer scheduledTimerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *timer) {
         LoopPanelApp *app = weakSelf;
-        if (app.focusOnly) {
+        if (app.focusMode) {
             [app checkFocusPointer];
             return;
         }
-        if (app.picker || app.controller.showingMenu || app.controller.draggingTrack || !app.window.isVisible) return;
+        if ([app musicIsBusy] || !app.window.isVisible) return;
 
         if (NSPointInRect(NSEvent.mouseLocation, app.window.frame)) {
             app.pointerWasInside = YES;
@@ -617,9 +639,9 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 - (void)checkFocusPointer {
     LoopFocusWindow *focus = self.focusWindow;
-    if (!focus.window.isVisible) return;
+    if (!focus.window.isVisible || [self musicIsBusy]) return;
     NSPoint point = NSEvent.mouseLocation;
-    if ([focus containsPointer:point]) {
+    if ([focus containsPointer:point] || (self.window.isVisible && NSPointInRect(point, self.window.frame))) {
         self.pointerWasInside = YES;
     } else if (self.pointerWasInside && ![focus preventsPointerCloseAtPoint:point] && !LoopScreenshotInProgress()) {
         [focus.window close];
@@ -627,52 +649,54 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)placeWindow:(NSSize)size {
+    NSRect anchor = self.focusMode ? self.focusWindow.musicAnchor : self.anchor;
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *candidate in NSScreen.screens) {
-        if (NSIntersectsRect(candidate.frame, self.anchor)) {
+        BOOL matches = self.focusMode ? NSPointInRect(NSMakePoint(NSMidX(anchor), NSMidY(anchor)), candidate.frame) :
+            NSIntersectsRect(candidate.frame, anchor);
+        if (matches) {
             screen = candidate;
             break;
         }
     }
     NSRect bounds = screen.visibleFrame;
-    CGFloat x = MIN(NSMaxX(bounds) - size.width - 4, MAX(NSMinX(bounds) + 4, NSMidX(self.anchor) - size.width / 2));
+    CGFloat x = MIN(NSMaxX(bounds) - size.width - 4, MAX(NSMinX(bounds) + 4, NSMidX(anchor) - size.width / 2));
     CGFloat bottom = NSMinY(bounds) + 4;
-    CGFloat top = MIN(NSMaxY(bounds), NSMinY(self.anchor) - 3);
-    if (top - bottom < HeaderHeight + RowHeight + 7) top = NSMaxY(bounds);
+    CGFloat top = MIN(NSMaxY(bounds), NSMinY(anchor) - 3);
+    if (self.focusMode) {
+        CGFloat above = MAX(bottom, NSMaxY(anchor) + 3);
+        CGFloat roomAbove = NSMaxY(bounds) - 4 - above;
+        if (top - bottom < size.height && roomAbove > top - bottom) {
+            [self.window setFrame:NSMakeRect(x, above, size.width, MIN(size.height, roomAbove)) display:YES];
+            return;
+        }
+    } else if (top - bottom < HeaderHeight + RowHeight + 7) top = NSMaxY(bounds);
     size.height = MIN(size.height, top - bottom);
     [self.window setFrame:NSMakeRect(x, top - size.height, size.width, size.height) display:YES];
 }
 
 - (void)monitorOutsideClicks {
     __weak LoopPanelApp *weakSelf = self;
-    self.monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:
-        NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
-        handler:^(NSEvent *event) {
-            LoopPanelApp *app = weakSelf;
-            if (!app || app.picker || app.controller.showingMenu || app.controller.draggingTrack || !app.window.isVisible) return;
-            NSPoint screenPoint = event.locationInWindow;
-            if (event.window) {
-                NSRect point = NSMakeRect(screenPoint.x, screenPoint.y, 0, 0);
-                screenPoint = [event.window convertRectToScreen:point].origin;
-            }
-            if (!NSPointInRect(screenPoint, app.window.frame) && !NSPointInRect(screenPoint, app.anchor) &&
-                !LoopScreenshotInProgress()) {
-                [NSApp terminate:nil];
-            }
+    NSEventMask clicks = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
+    self.globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:clicks handler:^(NSEvent *event) {
+        [weakSelf outsideClick:event];
+    }];
+    if (self.focusMode) {
+        self.localClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:clicks handler:^NSEvent *(NSEvent *event) {
+            [weakSelf outsideClick:event];
+            return event;
         }];
+    }
 }
 
-- (void)showBackgroundSettings {
-    __weak LoopChannel *channel = self.channel;
-    self.settings = [[LoopSettings alloc] initWithSend:^(NSDictionary *request) {
-        [channel send:request];
-    }];
-    self.settings.window.delegate = self;
-    [self.window orderOut:nil];
-    if (@available(macOS 14.0, *)) [NSApp activate];
-    else [NSApp activateIgnoringOtherApps:YES];
-    [self.settings showWindow:nil];
-    [self.channel send:@{@"command": @"backgroundSettings"}];
+- (void)outsideClick:(NSEvent *)event {
+    if (!self.window.isVisible || [self musicIsBusy]) return;
+    NSPoint point = event.locationInWindow;
+    if (event.window) point = [event.window convertPointToScreen:point];
+    NSRect anchor = self.focusMode ? self.focusWindow.musicAnchor : self.anchor;
+    if (NSPointInRect(point, self.window.frame) || NSPointInRect(point, anchor) || LoopScreenshotInProgress()) return;
+    if (self.focusMode) [self dismissMusic];
+    else [NSApp terminate:nil];
 }
 
 - (void)showFocusWindow:(NSDictionary *)state {
@@ -695,13 +719,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     NSNumber *presentation = self.focusPresentation;
     [self.pointerTimer invalidate];
     self.pointerTimer = nil;
+    [self dismissMusic];
     [self.focusWindow hide];
     if (NSApp.isActive) [NSApp deactivate];
     [self.channel send:@{@"hidden": presentation}];
-}
-
-- (void)windowWillClose:(NSNotification *)notification {
-    if (notification.object == self.settings.window) [NSApp terminate:nil];
 }
 
 - (void)chooseFile {
@@ -714,6 +735,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     picker.canChooseFiles = YES;
     picker.allowsMultipleSelection = NO;
     picker.showsTagField = NO;
+    if (self.focusMode) picker.level = NSModalPanelWindowLevel;
     self.picker = picker;
 
     [self.window orderOut:nil];
@@ -721,8 +743,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     else [NSApp activateIgnoringOtherApps:YES];
 
     __weak LoopPanelApp *weakSelf = self;
+    __weak NSOpenPanel *weakPicker = picker;
     [picker beginWithCompletionHandler:^(NSModalResponse result) {
         LoopPanelApp *app = weakSelf;
+        if (!app.picker || app.picker != weakPicker) return;
         NSString *path = app.picker.URL.path;
         if (result == NSModalResponseOK && path) {
             [app.channel send:@{@"command": @"add", @"path": path}];
@@ -734,7 +758,8 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     [self.pointerTimer invalidate];
-    if (self.monitor) [NSEvent removeMonitor:self.monitor];
+    if (self.globalClickMonitor) [NSEvent removeMonitor:self.globalClickMonitor];
+    if (self.localClickMonitor) [NSEvent removeMonitor:self.localClickMonitor];
     [self.channel close];
 }
 
@@ -747,7 +772,7 @@ int main(int argc, const char *argv[]) {
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         __attribute__((objc_precise_lifetime)) LoopPanelApp *delegate = [LoopPanelApp new];
         delegate.anchor = NSRectFromString(@(argv[1]));
-        delegate.focusOnly = argc == 3 && strcmp(argv[2], "--focus") == 0;
+        delegate.focusMode = argc == 3 && strcmp(argv[2], "--focus") == 0;
         app.delegate = delegate;
         [app run];
     }

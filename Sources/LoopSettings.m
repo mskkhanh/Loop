@@ -11,18 +11,12 @@
 @implementation LoopSettings
 
 - (instancetype)initWithSend:(void (^)(NSDictionary *))send {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 360, 280)
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
-        backing:NSBackingStoreBuffered defer:NO];
-    self = [super initWithWindow:window];
+    self = [super initWithFrame:NSZeroRect];
     if (!self) return nil;
 
     _send = [send copy];
     _switches = [NSMutableDictionary dictionary];
     _statuses = [NSMutableDictionary dictionary];
-    window.title = @"Tiến trình nền";
-    window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    window.releasedWhenClosed = NO;
 
     NSBox *widgets = LoopGroup(@[
         [self widgetRow:@"Lời nhắc" identifier:@"reminders"],
@@ -49,35 +43,20 @@
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
     _message.font = [NSFont systemFontOfSize:11];
-    _message.preferredMaxLayoutWidth = 328;
     _message.hidden = YES;
 
-    NSTextField *widgetHeading = LoopHeading(@"Chặn widget");
-    NSTextField *automationHeading = LoopHeading(@"Tự động tắt");
-    NSTextField *systemHeading = LoopHeading(@"Cài đặt macOS");
-    NSStackView *content = [NSStackView stackViewWithViews:@[
-        widgetHeading, widgets, automationHeading, automation, systemHeading, system, _message,
-    ]];
-    content.orientation = NSUserInterfaceLayoutOrientationVertical;
-    content.alignment = NSLayoutAttributeLeading;
-    content.spacing = 6;
-    [content setCustomSpacing:14 afterView:widgets];
-    [content setCustomSpacing:14 afterView:automation];
-    content.translatesAutoresizingMaskIntoConstraints = NO;
-    [window.contentView addSubview:content];
-    [NSLayoutConstraint activateConstraints:@[
-        [content.topAnchor constraintEqualToAnchor:window.contentView.topAnchor constant:14],
-        [content.leadingAnchor constraintEqualToAnchor:window.contentView.leadingAnchor constant:16],
-        [content.trailingAnchor constraintEqualToAnchor:window.contentView.trailingAnchor constant:-16],
-        [widgets.widthAnchor constraintEqualToAnchor:content.widthAnchor],
-        [automation.widthAnchor constraintEqualToAnchor:content.widthAnchor],
-        [system.widthAnchor constraintEqualToAnchor:content.widthAnchor],
-        [_message.widthAnchor constraintEqualToAnchor:content.widthAnchor],
-    ]];
-    // Leave room under the rows for the message.
-    [window.contentView layoutSubtreeIfNeeded];
-    [window setContentSize:NSMakeSize(360, content.fittingSize.height + 14 + 48)];
-    [window center];
+    self.orientation = NSUserInterfaceLayoutOrientationVertical;
+    self.alignment = NSLayoutAttributeLeading;
+    self.spacing = 6;
+    for (NSView *view in @[LoopHeading(@"Chặn widget"), widgets, LoopHeading(@"Tự động tắt"), automation,
+                           LoopHeading(@"Cài đặt macOS"), system, _message]) {
+        [self addArrangedSubview:view];
+    }
+    [self setCustomSpacing:14 afterView:widgets];
+    [self setCustomSpacing:14 afterView:automation];
+    for (NSView *view in @[widgets, automation, system, _message]) {
+        [view.widthAnchor constraintEqualToAnchor:self.widthAnchor].active = YES;
+    }
     return self;
 }
 
@@ -161,8 +140,10 @@
         else if (stillRunning) status.stringValue = @"Tiến trình vẫn đang chạy";
         toggle.accessibilityHelp = status.hidden ? nil : status.stringValue;
     }
-    self.message.stringValue = message ?: @"";
-    self.message.hidden = !message.length;
+    if (message) {
+        self.message.stringValue = message;
+        self.message.hidden = !message.length;
+    }
 }
 
 - (void)openSiri {

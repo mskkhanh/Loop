@@ -14,6 +14,7 @@ static const UInt32 LoopPlaybackHotKeyID = 1;
 static const UInt32 LoopCaptureHotKeyID = 2;
 static const UInt32 LoopFocusHotKeyID = 3;
 static const UInt32 LoopFocusStopHotKeyID = 4;
+static NSString *const LoopCaptureShortcut = @"Ctrl + Z";
 
 @interface LoopAgent : NSObject <NSApplicationDelegate>
 @property (nonatomic, strong) NSStatusItem *statusItem;
@@ -148,8 +149,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     if (_captureHotKey) return YES;
     if (!_hotKeyHandler) return NO;
     EventHotKeyID hotKey = {LoopHotKeySignature, LoopCaptureHotKeyID};
-    return RegisterEventHotKey(kVK_ANSI_Z, controlKey, hotKey, GetApplicationEventTarget(),
-                               kEventHotKeyExclusive, &_captureHotKey) == noErr;
+    if (RegisterEventHotKey(kVK_ANSI_Z, controlKey, hotKey, GetApplicationEventTarget(),
+                            kEventHotKeyExclusive, &_captureHotKey) != noErr) return NO;
+    if (self.panelIsFocus && !self.closingPanel) [self.channel send:@{@"captureShortcut": LoopCaptureShortcut}];
+    return YES;
 }
 
 - (void)applicationExited:(NSNotification *)notification {
@@ -199,6 +202,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         @"current": self.playback.currentTrack.identifier ?: @"",
         @"mode": @(self.playback.repeatMode),
         @"message": self.playback.message ?: @"",
+        @"captureShortcut": _captureHotKey ? LoopCaptureShortcut : @"",
     }];
 }
 
@@ -213,11 +217,11 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     NSString *command = request[@"command"];
     if ([command isEqual:@"backgroundSettings"]) {
         __weak LoopChannel *channel = self.channel;
-        LoopGuard *guard = self.guard;
         [self.background readState:^(NSArray *widgets) {
-            [guard readState:^(NSArray *rules) {
-                [channel send:@{@"widgets": widgets, @"rules": rules}];
-            }];
+            [channel send:@{@"widgets": widgets}];
+        }];
+        [self.guard readState:^(NSArray *rules) {
+            [channel send:@{@"rules": rules}];
         }];
     } else if ([command isEqual:@"setWidgetBlock"]) {
         NSString *identifier = request[@"id"];
