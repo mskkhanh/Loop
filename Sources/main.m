@@ -5,6 +5,7 @@
 #import "LoopCaptureStatus.h"
 #import "LoopFocus.h"
 #import "LoopFocusOverlay.h"
+#import "LoopFocusWindow.h"
 #import "LoopGuard.h"
 #import "LoopPlayback.h"
 
@@ -81,10 +82,10 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.focusOverlay.onHoverOpen = ^BOOL {
         LoopAgent *agent = weakSelf;
         if (agent.panel.isRunning || agent.capture.isRunning || agent.capturePending || LoopScreenshotInProgress()) return NO;
-        [agent launchPanelForTab:@0];
+        [agent launchPanelForTab:@(LoopFocusTabTimer)];
         return agent.panel.isRunning && agent.panelIsFocus;
     };
-    self.focusOverlay.onOpenStats = ^{ [weakSelf showFocusTab:@1]; };
+    self.focusOverlay.onOpenStats = ^{ [weakSelf showFocusTab:@(LoopFocusTabStatistics)]; };
     self.focusOverlay.onFrameChange = ^(NSRect frame) {
         LoopAgent *agent = weakSelf;
         if (agent.panelIsFocus && !agent.closingPanel) [agent.channel send:@{@"pillFrame": NSStringFromRect(frame)}];
@@ -227,7 +228,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             [channel send:@{@"rules": rules, @"widgetMessage": success ? @"" : @"macOS chưa áp dụng thay đổi."}];
         }];
     } else if ([command isEqual:@"focusShow"]) {
-        [self showFocusTab:@0];
+        [self showFocusTab:@(LoopFocusTabTimer)];
     } else if ([command hasPrefix:@"focus"]) {
         [self.focus handleCommand:request];
     } else if ([command isEqual:@"capture"]) {
@@ -283,7 +284,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         self.closingPanel = YES;
         [self.channel send:@{@"close": @YES}];
     } else {
-        [self showFocusTab:@0];
+        [self showFocusTab:@(LoopFocusTabTimer)];
     }
 }
 

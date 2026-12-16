@@ -3,12 +3,30 @@
 #import "LoopLayout.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60;
-static const CGFloat FocusWidth = 360, PillGap = 6, VerticalPadding = 10;
+static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60, MaxBlockedApps = 8;
+static const CGFloat FocusWidth = 360, PillGap = 6, HorizontalPadding = 16, VerticalPadding = 10;
 
 // The times can be typed. These are the values in each drop-down list.
 static NSArray<NSNumber *> *WorkPresets(void) { return @[@5, @10, @15, @20, @25, @30, @45, @60, @90, @120]; }
 static NSArray<NSNumber *> *BreakPresets(void) { return @[@5, @10, @15]; }
+
+static NSButton *FlatButton(NSButton *button) {
+    button.bordered = NO;
+    button.focusRingType = NSFocusRingTypeNone;
+    ((NSButtonCell *)button.cell).highlightsBy = NSNoCellMask;
+    return button;
+}
+
+static NSButton *SymbolButton(NSString *symbol, NSString *label, CGFloat size, id target, SEL action) {
+    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:size
+        weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
+    NSImage *image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
+        imageWithSymbolConfiguration:configuration];
+    image.template = YES;
+    NSButton *button = FlatButton([NSButton buttonWithImage:image target:target action:action]);
+    button.toolTip = button.accessibilityLabel = label;
+    return button;
+}
 
 // A time as hh:mm, like 05:19 or 123:45.
 static NSString *FormatCompact(double seconds) {
@@ -105,26 +123,29 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic) NSRect anchor;
 @property (nonatomic) BOOL abovePill;
 @property (nonatomic, strong) NSTextField *taskField;
-@property (nonatomic, copy) NSArray<NSButton *> *tabs;
-@property (nonatomic) NSInteger selectedTab;
+@property (nonatomic, copy) NSArray<NSButton *> *pageButtons;
+@property (nonatomic, copy) NSArray<NSButton *> *settingsTabs;
+@property (nonatomic, strong) NSStackView *timerPanel;
 @property (nonatomic, strong) NSStackView *settingsPanel;
-@property (nonatomic, strong) NSStackView *appsPanel;
+@property (nonatomic, strong) NSStackView *generalPanel;
 @property (nonatomic, strong) NSStackView *statsPanel;
-@property (nonatomic, strong) NSTextField *workField;
+@property (nonatomic, strong) NSButton *workButton;
+@property (nonatomic, strong) NSButton *breakButton;
 @property (nonatomic) NSInteger workMinutes;
-@property (nonatomic, strong) NSTextField *breakField;
+@property (nonatomic) NSInteger breakMinutes;
 @property (nonatomic) BOOL minutesMenuOpen;
+@property (nonatomic) BOOL editingMinutes;
 @property (nonatomic, strong) NSOpenPanel *appPicker;
 @property (nonatomic, strong) NSSwitch *pillTask;
 @property (nonatomic, strong) NSSwitch *pillClock;
-@property (nonatomic) NSInteger breakMinutes;
 @property (nonatomic, strong) NSStackView *appsHolder;
-@property (nonatomic, copy) NSArray *shownApps;
+@property (nonatomic, strong) NSButton *addAppButton;
+@property (nonatomic, copy) NSArray<NSDictionary *> *shownApps;
 @property (nonatomic, strong) LoopBars *bars;
 @property (nonatomic, strong) NSTextField *sessionsLine;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSTextField *> *statValues;
 @property (nonatomic, strong) NSTextField *message;
-@property (nonatomic) BOOL durationsShown;
+@property (nonatomic) BOOL loadedState;
 @end
 
 @implementation LoopFocusWindow
@@ -156,43 +177,28 @@ static NSString *FormatCompact(double seconds) {
     // What this period is for.
     _taskField = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
     _taskField.placeholderString = @"Việc đang tập trung";
-    LoopStyleInput(_taskField);
     _taskField.alignment = NSTextAlignmentCenter;
     _taskField.font = [NSFont systemFontOfSize:15];
     _taskField.delegate = self;
     _taskField.accessibilityLabel = _taskField.placeholderString;
-    [_taskField.heightAnchor constraintEqualToConstant:30].active = YES;
+    [_taskField setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
     // Enter starts, or continues after a pause. It never pauses by accident while the timer runs.
     _taskField.target = self;
     _taskField.action = @selector(taskEntered);
     // Only Enter runs the action, not leaving the field (Tab or a click elsewhere).
     ((NSTextFieldCell *)_taskField.cell).sendsActionOnEndEditing = NO;
 
-    // Three small icons: the times, the statistics and the blocked apps.
-    // Plain icons with no frame or background: the chosen one is only brighter.
-    NSArray<NSString *> *symbols = @[@"timer", @"chart.bar", @"nosign"];
-    NSArray<NSString *> *tips = @[@"Thời lượng", @"Thống kê", @"App bị chặn"];
-    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:15
-        weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
-    NSMutableArray<NSButton *> *buttons = [NSMutableArray array];
-    for (NSUInteger i = 0; i < symbols.count; i++) {
-        NSImage *image = [[NSImage imageWithSystemSymbolName:symbols[i] accessibilityDescription:tips[i]]
-            imageWithSymbolConfiguration:configuration];
-        image.template = YES;
-        NSButton *button = [NSButton buttonWithImage:image target:self action:@selector(tabClicked:)];
-        button.bordered = NO;
-        button.focusRingType = NSFocusRingTypeNone;
-        ((NSButtonCell *)button.cell).highlightsBy = NSNoCellMask;
-        button.imagePosition = NSImageOnly;
-        button.tag = i;
-        button.toolTip = tips[i];
-        button.accessibilityLabel = tips[i];
+    NSButton *timer = SymbolButton(@"timer", @"Pomodoro", 15, self, @selector(tabClicked:));
+    NSButton *settings = SymbolButton(@"gearshape", @"Cài đặt", 15, self, @selector(tabClicked:));
+    timer.tag = LoopFocusTabTimer;
+    settings.tag = LoopFocusTabGeneral;
+    _pageButtons = @[timer, settings];
+    for (NSButton *button in _pageButtons) {
         [button.widthAnchor constraintEqualToConstant:34].active = YES;
         [button.heightAnchor constraintEqualToConstant:26].active = YES;
-        [buttons addObject:button];
     }
-    _tabs = buttons;
-    NSStackView *iconRow = [NSStackView stackViewWithViews:_tabs];
+    NSStackView *iconRow = [NSStackView stackViewWithViews:_pageButtons];
     iconRow.spacing = 6;
     // An empty spacer takes the width on the left, which pushes the icons to the right edge.
     NSView *spacer = [NSView new];
@@ -204,23 +210,19 @@ static NSString *FormatCompact(double seconds) {
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
     _message.font = [NSFont systemFontOfSize:11];
-    _message.preferredMaxLayoutWidth = 328;
+    _message.preferredMaxLayoutWidth = FocusWidth - 2 * HorizontalPadding;
     _message.hidden = YES;
 
     _settingsPanel = [self buildSettings];
-    _appsPanel = [self buildApps];
-    _appsPanel.hidden = YES;
-    _statsPanel = [self buildStats];
-    _statsPanel.hidden = YES;
-
     _calendar = [[LoopCalendar alloc] initWithSend:send];
     __weak LoopFocusWindow *weakSelf = self;
     _calendar.heightChanged = ^{ [weakSelf fit]; };
-    _content = [NSStackView stackViewWithViews:@[tabsRow, _taskField, _calendar, _settingsPanel, _appsPanel, _statsPanel, _message]];
+    _timerPanel = LoopPlainGroup(@[[self buildTaskInput], _calendar]);
+    _timerPanel.spacing = 8;
+    _content = [NSStackView stackViewWithViews:@[tabsRow, _timerPanel, _settingsPanel, _message]];
     _content.orientation = NSUserInterfaceLayoutOrientationVertical;
     _content.alignment = NSLayoutAttributeLeading;
     _content.spacing = 8;
-    [_content setCustomSpacing:4 afterView:_calendar];
     _content.translatesAutoresizingMaskIntoConstraints = NO;
     _scroll = [[NSScrollView alloc] initWithFrame:window.contentView.bounds];
     _scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -236,18 +238,15 @@ static NSString *FormatCompact(double seconds) {
     [document addSubview:_content];
     [NSLayoutConstraint activateConstraints:@[
         [_content.topAnchor constraintEqualToAnchor:document.topAnchor constant:VerticalPadding],
-        [_content.leadingAnchor constraintEqualToAnchor:document.leadingAnchor constant:16],
-        [_content.trailingAnchor constraintEqualToAnchor:document.trailingAnchor constant:-16],
-        [_taskField.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
-        [_calendar.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
+        [_content.leadingAnchor constraintEqualToAnchor:document.leadingAnchor constant:HorizontalPadding],
+        [_content.trailingAnchor constraintEqualToAnchor:document.trailingAnchor constant:-HorizontalPadding],
+        [_timerPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_settingsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
-        [_appsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
-        [_statsPanel.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [tabsRow.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
         [_message.widthAnchor constraintEqualToAnchor:_content.widthAnchor],
     ]];
 
-    [self selectTab:0];
+    [self showTab:LoopFocusTabTimer];
     window.initialFirstResponder = document;
     [window makeFirstResponder:document];
     return self;
@@ -264,44 +263,33 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
-    return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenuOpen || LoopActiveFieldEditor(self.window) ||
-        [self.calendar preventsPointerCloseAtPoint:point];
+    return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenuOpen || self.editingMinutes ||
+        LoopActiveFieldEditor(self.window) || [self.calendar preventsPointerCloseAtPoint:point];
 }
 
 #pragma mark Layout
 
-- (NSView *)minutesInput:(NSString *)name work:(BOOL)work {
-    NSTextField *field = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
-    field.alignment = NSTextAlignmentCenter;
-    field.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
-    field.delegate = self;
-    field.target = self;
-    field.action = @selector(minutesCommitted:);
-    field.cell.sendsActionOnEndEditing = YES;
-    field.accessibilityLabel = name;
-    if (work) _workField = field;
-    else _breakField = field;
-
-    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:8
-        weight:NSFontWeightMedium scale:NSImageSymbolScaleSmall];
-    NSImage *chevron = [[NSImage imageWithSystemSymbolName:@"chevron.down" accessibilityDescription:nil]
-        imageWithSymbolConfiguration:configuration];
-    NSButton *button = [NSButton buttonWithImage:chevron target:self action:@selector(showMinutePresets:)];
-    button.bordered = NO;
-    button.focusRingType = NSFocusRingTypeNone;
-    button.contentTintColor = NSColor.tertiaryLabelColor;
-    button.accessibilityLabel = [name stringByAppendingString:@", chọn số phút"];
-    button.tag = work;
-
-    NSStackView *input = [NSStackView stackViewWithViews:@[field, button]];
-    input.spacing = 0;
-    input.distribution = NSStackViewDistributionFill;
+- (NSStackView *)buildTaskInput {
+    _workButton = SymbolButton(@"scope", @"Tập trung", 13, self, @selector(showMinutePresets:));
+    _breakButton = SymbolButton(@"cup.and.saucer", @"Nghỉ", 13, self, @selector(showMinutePresets:));
+    _workButton.tag = YES;
+    _breakButton.tag = NO;   // the default tag is not 0
+    for (NSButton *button in @[_workButton, _breakButton]) {
+        button.imagePosition = NSImageLeft;
+        button.contentTintColor = NSColor.secondaryLabelColor;
+    }
+    NSStackView *input = [NSStackView stackViewWithViews:@[_workButton, _breakButton, _taskField]];
+    input.spacing = 3;
+    input.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 0);
+    input.alignment = NSLayoutAttributeCenterY;
     LoopStyleInput(input);
     [NSLayoutConstraint activateConstraints:@[
-        [field.widthAnchor constraintEqualToConstant:42],
-        [field.heightAnchor constraintEqualToConstant:24],
-        [button.widthAnchor constraintEqualToConstant:18],
-        [button.heightAnchor constraintEqualToAnchor:field.heightAnchor],
+        [input.heightAnchor constraintEqualToConstant:30],
+        [_taskField.heightAnchor constraintEqualToAnchor:input.heightAnchor],
+        [_workButton.widthAnchor constraintEqualToConstant:45],
+        [_breakButton.widthAnchor constraintEqualToConstant:45],
+        [_workButton.heightAnchor constraintEqualToConstant:24],
+        [_breakButton.heightAnchor constraintEqualToConstant:24],
     ]];
     return input;
 }
@@ -320,16 +308,38 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (NSStackView *)buildSettings {
-    NSView *work = [self minutesInput:@"Tập trung" work:YES];
-    NSView *rest = [self minutesInput:@"Nghỉ" work:NO];
     _pillTask = [self pillSwitch:@"Show task"];
     _pillClock = [self pillSwitch:@"Show time"];
-    NSStackView *durations = [self settingsRow:@[LoopHeading(@"Tập trung"), work]
-                                        right:@[LoopHeading(@"Nghỉ"), rest]];
-    NSStackView *switches = [self settingsRow:@[LoopHeading(_pillTask.accessibilityLabel), _pillTask]
-                                       right:@[LoopHeading(_pillClock.accessibilityLabel), _pillClock]];
-    NSStackView *panel = LoopPlainGroup(@[durations, switches]);
+    _generalPanel = [self settingsRow:@[LoopHeading(_pillTask.accessibilityLabel), _pillTask]
+                                right:@[LoopHeading(_pillClock.accessibilityLabel), _pillClock]];
+    _statsPanel = [self buildStats];
+    _appsHolder = [NSStackView new];
+    _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
+    _appsHolder.alignment = NSLayoutAttributeLeading;
+    _appsHolder.spacing = 5;
+
+    NSButton *general = FlatButton([NSButton buttonWithTitle:@"Chung" target:self action:@selector(tabClicked:)]);
+    NSButton *stats = FlatButton([NSButton buttonWithTitle:@"Thống kê" target:self action:@selector(tabClicked:)]);
+    NSButton *apps = FlatButton([NSButton buttonWithTitle:@"Block Apps" target:self action:@selector(tabClicked:)]);
+    general.tag = LoopFocusTabGeneral;
+    stats.tag = LoopFocusTabStatistics;
+    apps.tag = LoopFocusTabBlockApps;
+    _settingsTabs = @[general, stats, apps];
+    _addAppButton = SymbolButton(@"plus", @"Thêm app cần chặn", 11, self, @selector(chooseApps));
+    _addAppButton.contentTintColor = NSColor.secondaryLabelColor;
+    [_addAppButton.widthAnchor constraintEqualToConstant:22].active = YES;
+    NSStackView *row = [NSStackView stackViewWithViews:[_settingsTabs arrayByAddingObject:_addAppButton]];
+    row.spacing = 9;
+    row.alignment = NSLayoutAttributeCenterY;
+    [row.heightAnchor constraintEqualToConstant:22].active = YES;
+
+    NSStackView *panel = [NSStackView stackViewWithViews:@[row, _generalPanel, _statsPanel, _appsHolder]];
+    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
+    panel.alignment = NSLayoutAttributeLeading;
     panel.spacing = 6;
+    for (NSView *page in @[_generalPanel, _statsPanel, _appsHolder]) {
+        [page.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
+    }
     return panel;
 }
 
@@ -340,18 +350,6 @@ static NSString *FormatCompact(double seconds) {
     control.target = self;
     control.action = @selector(pillChanged:);
     return control;
-}
-
-// The list of blocked apps. It shows only when its icon is chosen, to keep the window small.
-- (NSStackView *)buildApps {
-    _appsHolder = [NSStackView new];
-    _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
-    NSStackView *panel = [NSStackView stackViewWithViews:@[LoopHeading(@"App bị chặn khi tập trung"), _appsHolder]];
-    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
-    panel.alignment = NSLayoutAttributeLeading;
-    panel.spacing = 6;
-    [_appsHolder.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
-    return panel;
 }
 
 // One big number with a small name under it.
@@ -424,19 +422,24 @@ static NSString *FormatCompact(double seconds) {
         }
     }
     NSRect bounds = screen.visibleFrame;
-    CGFloat edge;
-    if (window.isVisible) {
-        edge = self.abovePill ? NSMinY(frame) : NSMaxY(frame);
-    } else {
-        CGFloat top = MIN(NSMaxY(bounds), NSMinY(self.anchor) - PillGap);
-        CGFloat bottom = MAX(NSMinY(bounds), NSMaxY(self.anchor) + PillGap);
-        CGFloat below = top - NSMinY(bounds), above = NSMaxY(bounds) - bottom;
-        self.abovePill = below < height && above > below;
-        edge = self.abovePill ? bottom : top;
-        frame.origin.x = round(NSMidX(self.anchor) - FocusWidth / 2);
-    }
+    CGFloat edge = self.abovePill ? NSMinY(frame) : NSMaxY(frame);
     edge = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), edge));
     CGFloat room = self.abovePill ? NSMaxY(bounds) - edge : edge - NSMinY(bounds);
+    // A taller tab can need the other side of the pill, especially if it was dragged.
+    if (!window.isVisible || room < height) {
+        NSRect pill = NSIsEmptyRect(self.pillFrame) ? self.anchor : self.pillFrame;
+        CGFloat top = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), NSMinY(pill) - PillGap));
+        CGFloat bottom = MAX(NSMinY(bounds), MIN(NSMaxY(bounds), NSMaxY(pill) + PillGap));
+        CGFloat below = top - NSMinY(bounds), above = NSMaxY(bounds) - bottom;
+        BOOL placeAbove = below < height && above > below;
+        CGFloat available = placeAbove ? above : below;
+        if (!window.isVisible || available > room) {
+            self.abovePill = placeAbove;
+            edge = placeAbove ? bottom : top;
+            room = available;
+        }
+        if (!window.isVisible) frame.origin.x = round(NSMidX(self.anchor) - FocusWidth / 2);
+    }
     height = MIN(height, MAX(1, room));
     self.scroll.hasVerticalScroller = height < contentHeight + chrome;
     frame = NSMakeRect(MIN(MAX(NSMinX(frame), NSMinX(bounds)), NSMaxX(bounds) - FocusWidth),
@@ -445,37 +448,80 @@ static NSString *FormatCompact(double seconds) {
     [document setFrameSize:NSMakeSize(FocusWidth, contentHeight)];
 }
 
+- (NSStackView *)appChip:(NSDictionary *)app {
+    NSString *name = app[@"name"];
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSString *path = app[@"path"] ?: [workspace URLForApplicationWithBundleIdentifier:app[@"id"]].path;
+    NSImage *image = path.length ? [workspace iconForFile:path] :
+        [NSImage imageWithSystemSymbolName:@"app" accessibilityDescription:nil];
+    NSImageView *icon = [NSImageView imageViewWithImage:image];
+    icon.imageScaling = NSImageScaleProportionallyDown;
+
+    NSTextField *label = [NSTextField labelWithString:name];
+    label.font = [NSFont systemFontOfSize:12];
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.toolTip = name;
+    [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    NSButton *remove = SymbolButton(@"xmark", [@"Bỏ chặn " stringByAppendingString:name], 8, self, @selector(removeApp:));
+    remove.identifier = app[@"id"];
+    remove.contentTintColor = NSColor.secondaryLabelColor;
+    NSStackView *chip = [NSStackView stackViewWithViews:@[icon, label, remove]];
+    chip.spacing = 4;
+    chip.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 3);
+    chip.alignment = NSLayoutAttributeCenterY;
+    LoopStyleInput(chip);
+    [NSLayoutConstraint activateConstraints:@[
+        [chip.heightAnchor constraintEqualToConstant:24],
+        [icon.widthAnchor constraintEqualToConstant:14],
+        [icon.heightAnchor constraintEqualToAnchor:icon.widthAnchor],
+        [label.widthAnchor constraintEqualToConstant:MIN(ceil(label.intrinsicContentSize.width), 110)],
+        [remove.widthAnchor constraintEqualToConstant:16],
+        [remove.heightAnchor constraintEqualToConstant:20],
+    ]];
+    return chip;
+}
+
 - (void)rebuildApps:(NSArray<NSDictionary *> *)apps {
     for (NSView *view in [self.appsHolder.arrangedSubviews copy]) {
         [self.appsHolder removeArrangedSubview:view];
         [view removeFromSuperview];
     }
-    NSMutableArray *rows = [NSMutableArray array];
-    for (NSDictionary *app in apps) {
-        NSButton *remove = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"xmark.circle.fill"
-            accessibilityDescription:nil] target:self action:@selector(removeApp:)];
-        remove.bordered = NO;
-        remove.identifier = app[@"id"];
-        remove.accessibilityLabel = [@"Bỏ chặn " stringByAppendingString:app[@"name"]];
-        [rows addObject:LoopRow(app[@"name"], remove, nil)];
+    self.addAppButton.enabled = apps.count < MaxBlockedApps;
+    if (!apps.count) {
+        NSTextField *empty = [NSTextField labelWithString:@"Chưa chặn app nào"];
+        empty.font = [NSFont systemFontOfSize:12];
+        empty.textColor = NSColor.secondaryLabelColor;
+        [self.appsHolder addArrangedSubview:empty];
+        return;
     }
-    if (!apps.count) [rows addObject:LoopRow(@"Chưa chọn app nào", [NSView new], nil)];
-    NSButton *add = [NSButton buttonWithTitle:@"Chọn…" target:self action:@selector(chooseApps)];
-    add.controlSize = NSControlSizeSmall;
-    add.accessibilityLabel = @"Thêm app cần chặn";
-    [rows addObject:LoopRow(@"Thêm app", add, nil)];
-    NSStackView *group = LoopPlainGroup(rows);
-    [self.appsHolder addArrangedSubview:group];
-    [group.widthAnchor constraintEqualToAnchor:self.appsHolder.widthAnchor].active = YES;
+    const CGFloat gap = 5, availableWidth = FocusWidth - 2 * HorizontalPadding;
+    NSStackView *row = nil;
+    CGFloat usedWidth = 0;
+    for (NSDictionary *app in apps) {
+        NSStackView *chip = [self appChip:app];
+        CGFloat width = ceil(chip.fittingSize.width);
+        if (!row || usedWidth + width > availableWidth) {
+            row = [NSStackView new];
+            row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+            row.alignment = NSLayoutAttributeCenterY;
+            row.spacing = gap;
+            [self.appsHolder addArrangedSubview:row];
+            usedWidth = 0;
+        }
+        [row addArrangedSubview:chip];
+        usedWidth += width + gap;
+    }
 }
 
 #pragma mark State
 
 - (void)refresh:(NSDictionary *)state {
     self.state = state;
-    // The time fields belong to the user once the window is open, so they are set only the first time.
-    if (!self.durationsShown) {
-        self.durationsShown = YES;
+    // Keep local edits while asynchronous replies arrive.
+    if (!self.loadedState) {
+        self.loadedState = YES;
         self.workMinutes = [state[@"work"] integerValue];
         self.breakMinutes = [state[@"break"] integerValue];
         [self showMinutes];
@@ -485,8 +531,7 @@ static NSString *FormatCompact(double seconds) {
     }
     NSNumber *eventAdded = state[@"eventAdded"];
     [self.calendar refresh:state[@"events"] ?: @[] added:eventAdded message:state[@"message"]];
-    NSArray *apps = state[@"apps"] ?: @[];
-    // shownApps starts as nil, so an empty list is still drawn once. It holds the "Chọn…" button.
+    NSArray<NSDictionary *> *apps = state[@"apps"] ?: @[];
     if (![apps isEqual:self.shownApps]) {
         self.shownApps = apps;
         [self rebuildApps:apps];
@@ -506,8 +551,14 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (void)showMinutes {
-    self.workField.stringValue = @(self.workMinutes).stringValue;
-    self.breakField.stringValue = @(self.breakMinutes).stringValue;
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular];
+    for (NSButton *button in @[self.workButton, self.breakButton]) {
+        NSInteger minutes = button.tag ? self.workMinutes : self.breakMinutes;
+        NSString *name = button.tag ? @"Tập trung" : @"Nghỉ";
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:@(minutes).stringValue
+            attributes:@{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.secondaryLabelColor}];
+        button.toolTip = button.accessibilityLabel = [NSString stringWithFormat:@"%@ · %ld phút", name, (long)minutes];
+    }
 }
 
 #pragma mark Actions
@@ -528,59 +579,110 @@ static NSString *FormatCompact(double seconds) {
     });
 }
 
-- (void)showTab:(NSInteger)tab {
-    if (tab >= 0 && tab < (NSInteger)self.tabs.count) [self selectTab:tab];
-}
-
 - (void)tabClicked:(NSButton *)sender {
-    [self selectTab:sender.tag];
+    [self showTab:sender.tag];
 }
 
-- (void)selectTab:(NSInteger)tab {
-    self.selectedTab = tab;
-    for (NSButton *button in self.tabs) {
-        button.contentTintColor = button.tag == tab ? NSColor.labelColor : NSColor.tertiaryLabelColor;
+- (void)showTab:(LoopFocusTab)tab {
+    if (tab < LoopFocusTabTimer || tab > LoopFocusTabBlockApps) return;
+    BOOL timer = tab == LoopFocusTabTimer;
+    if (!timer && self.taskField.currentEditor) {
+        [self.window makeFirstResponder:self.window.initialFirstResponder];
     }
-    self.settingsPanel.hidden = tab != 0;
-    self.statsPanel.hidden = tab != 1;
-    self.appsPanel.hidden = tab != 2;
+    for (NSButton *button in self.pageButtons) {
+        BOOL selected = (button.tag == LoopFocusTabTimer) == timer;
+        button.contentTintColor = selected ? NSColor.labelColor : NSColor.tertiaryLabelColor;
+    }
+    for (NSButton *button in self.settingsTabs) {
+        NSColor *color = button.tag == tab ? NSColor.labelColor : NSColor.secondaryLabelColor;
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:button.title
+            attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: color}];
+    }
+    self.timerPanel.hidden = !timer;
+    self.settingsPanel.hidden = timer;
+    self.generalPanel.hidden = tab != LoopFocusTabGeneral;
+    self.statsPanel.hidden = tab != LoopFocusTabStatistics;
+    self.appsHolder.hidden = tab != LoopFocusTabBlockApps;
     [self fit];
 }
 
 - (void)showMinutePresets:(NSButton *)sender {
     BOOL work = sender.tag != 0;
-    NSTextField *field = work ? self.workField : self.breakField;
     NSInteger current = work ? self.workMinutes : self.breakMinutes;
+    NSArray<NSNumber *> *presets = work ? WorkPresets() : BreakPresets();
     NSMenu *menu = [NSMenu new];
-    for (NSNumber *minutes in work ? WorkPresets() : BreakPresets()) {
+    for (NSNumber *minutes in presets) {
         NSMenuItem *item = [menu addItemWithTitle:minutes.stringValue action:@selector(chooseMinutePreset:) keyEquivalent:@""];
         item.target = self;
-        item.representedObject = field;
+        item.tag = work;
+        item.representedObject = minutes;
         item.state = minutes.integerValue == current ? NSControlStateValueOn : NSControlStateValueOff;
     }
-    CGFloat bottom = field.isFlipped ? NSMaxY(field.bounds) : NSMinY(field.bounds);
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *custom = [menu addItemWithTitle:@"Khác…" action:@selector(chooseCustomMinutes:) keyEquivalent:@""];
+    custom.target = self;
+    custom.tag = work;
+    custom.state = [presets containsObject:@(current)] ? NSControlStateValueOff : NSControlStateValueOn;
+
+    CGFloat bottom = sender.isFlipped ? NSMaxY(sender.bounds) : NSMinY(sender.bounds);
     self.minutesMenuOpen = YES;
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(field.bounds), bottom) inView:field];
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(NSMinX(sender.bounds), bottom) inView:sender];
     self.minutesMenuOpen = NO;
 }
 
 - (void)chooseMinutePreset:(NSMenuItem *)item {
-    NSTextField *field = item.representedObject;
-    [field abortEditing];
-    field.stringValue = item.title;
-    [self minutesCommitted:field];
+    [self applyMinutes:[item.representedObject integerValue] work:item.tag != 0];
 }
 
-// A missing positive value leaves the previous duration in place.
-- (void)minutesCommitted:(NSTextField *)sender {
-    BOOL work = sender == self.workField;
-    NSInteger minutes = sender.stringValue.integerValue;
-    if (minutes >= 1) {
-        minutes = MIN(minutes, work ? MaxWorkMinutes : MaxBreakMinutes);
-        if (work) self.workMinutes = minutes;
-        else self.breakMinutes = minutes;
+- (void)chooseCustomMinutes:(NSMenuItem *)item {
+    BOOL work = item.tag != 0;
+    self.editingMinutes = YES;
+    // Let menu tracking finish before the alert takes keyboard focus.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.window.isVisible) [self promptForMinutes:work];
+        self.editingMinutes = NO;
+    });
+}
+
+- (void)promptForMinutes:(BOOL)work {
+    NSInteger maximum = work ? MaxWorkMinutes : MaxBreakMinutes;
+    NSTextField *field = [[LoopTaskField alloc] initWithFrame:NSMakeRect(0, 0, 160, 26)];
+    field.stringValue = @(work ? self.workMinutes : self.breakMinutes).stringValue;
+    field.accessibilityLabel = @"Số phút";
+    LoopStyleInput(field);
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = work ? @"Thời lượng tập trung" : @"Thời lượng nghỉ";
+    alert.informativeText = [NSString stringWithFormat:@"Nhập từ 1 đến %ld phút.", (long)maximum];
+    [alert addButtonWithTitle:@"Lưu"];
+    [alert addButtonWithTitle:@"Hủy"].keyEquivalent = @"\e";
+    alert.accessoryView = field;
+    NSWindow *window = alert.window;
+    window.appearance = self.window.appearance;
+    window.level = MAX(NSModalPanelWindowLevel, self.window.level + 1);
+    [alert layout];
+    window.initialFirstResponder = field;
+    [field selectText:nil];
+    if (@available(macOS 14.0, *)) [NSApp activate];
+    else [NSApp activateIgnoringOtherApps:YES];
+    // The accessory helper has no Edit menu to deliver these shortcuts.
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        return event.window == window && LoopPerformEditingKeyEquivalent(event, window) ? nil : event;
+    }];
+    NSModalResponse result = [alert runModal];
+    if (monitor) [NSEvent removeMonitor:monitor];
+    if (result == NSAlertFirstButtonReturn) {
+        NSScanner *scanner = [NSScanner scannerWithString:field.currentEditor.string ?: field.stringValue];
+        NSInteger minutes;
+        if ([scanner scanInteger:&minutes] && scanner.isAtEnd && minutes >= 1 && minutes <= maximum) {
+            [self applyMinutes:minutes work:work];
+        }
     }
-    sender.stringValue = @(work ? self.workMinutes : self.breakMinutes).stringValue;
+}
+
+- (void)applyMinutes:(NSInteger)minutes work:(BOOL)work {
+    if (work) self.workMinutes = minutes;
+    else self.breakMinutes = minutes;
+    [self showMinutes];
     self.send(@{@"command": @"focusMinutes", @"work": @(self.workMinutes), @"break": @(self.breakMinutes)});
 }
 
@@ -607,7 +709,8 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (void)chooseApps {
-    if (self.appPicker) return;
+    if (self.appPicker || !self.addAppButton.isEnabled) return;
+    [self showTab:LoopFocusTabBlockApps];
     NSOpenPanel *picker = NSOpenPanel.openPanel;
     self.appPicker = picker;
     picker.title = @"Chọn app cần chặn";

@@ -2,6 +2,13 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef NS_ENUM(NSInteger, LoopFocusTab) {
+    LoopFocusTabTimer,
+    LoopFocusTabGeneral,
+    LoopFocusTabStatistics,
+    LoopFocusTabBlockApps,
+};
+
 // The Pomodoro window: countdown, durations, blocked apps and statistics. Loop itself keeps the timer.
 @interface LoopFocusWindow : NSWindowController
 @property (nonatomic) NSRect pillFrame;
@@ -9,8 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)refresh:(NSDictionary *)state;
 - (BOOL)containsPointer:(NSPoint)point;
 - (BOOL)preventsPointerCloseAtPoint:(NSPoint)point;
-// 0 is the times, 1 the statistics, 2 the blocked apps.
-- (void)showTab:(NSInteger)tab;
+- (void)showTab:(LoopFocusTab)tab;
 @end
 
 NS_ASSUME_NONNULL_END
