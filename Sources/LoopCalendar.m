@@ -16,6 +16,12 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)month.year, (long)month.month, (long)day];
 }
 
+static NSDate *CurrentMonth(void) {
+    NSDate *firstDay;
+    [Calendar() rangeOfUnit:NSCalendarUnitMonth startDate:&firstDay interval:NULL forDate:NSDate.date];
+    return firstDay;
+}
+
 @interface LoopMonthView : NSView
 @property (nonatomic, strong) NSDate *month;
 @property (nonatomic, copy) NSString *selectedDay;
@@ -25,7 +31,12 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
 - (BOOL)handleClickAtPoint:(NSPoint)point;
 @end
 
-@implementation LoopMonthView
+@implementation LoopMonthView {
+    CGFloat _scrollDelta;
+    NSTimeInterval _lastScroll, _lastMonthScroll;
+    BOOL _scrolledMonth;
+}
+
 - (instancetype)initWithFrame:(NSRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
@@ -70,9 +81,7 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
                             NSForegroundColorAttributeName: NSColor.secondaryLabelColor, NSParagraphStyleAttributeName: center};
     CGFloat width = NSWidth(self.bounds), column = width / 7;
     NSString *heading = [NSString stringWithFormat:@"Tháng %ld %ld", (long)month.month, (long)month.year];
-    [heading drawInRect:NSMakeRect(32, 4, width - 64, HeaderHeight - 4) withAttributes:normal];
-    [@"‹" drawInRect:NSMakeRect(0, 4, 32, HeaderHeight - 4) withAttributes:normal];
-    [@"›" drawInRect:NSMakeRect(width - 32, 4, 32, HeaderHeight - 4) withAttributes:normal];
+    [heading drawInRect:NSMakeRect(0, 4, width, HeaderHeight - 4) withAttributes:normal];
     NSArray *weekdays = @[@"T2", @"T3", @"T4", @"T5", @"T6", @"T7", @"CN"];
     for (NSUInteger i = 0; i < weekdays.count; i++) {
         [weekdays[i] drawInRect:NSMakeRect(i * column, HeaderHeight, column, WeekdayHeight) withAttributes:muted];
@@ -100,15 +109,49 @@ static NSString *DateKey(NSDateComponents *month, NSInteger day) {
     [self handleClickAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
 }
 
+- (void)showMonth:(NSDate *)month {
+    if ([self.month isEqual:month]) return;
+    self.month = month;
+    self.selectDay(@"", NSZeroRect);
+    self.needsDisplay = YES;
+}
+
+- (void)scrollWheel:(NSEvent *)event {
+    if (event.momentumPhase != NSEventPhaseNone) return;
+    const NSTimeInterval delay = 0.15;
+    NSEventPhase phase = event.phase;
+    BOOL boundary = (phase & (NSEventPhaseMayBegin | NSEventPhaseEnded | NSEventPhaseCancelled)) != 0;
+    BOOL newBurst = phase == NSEventPhaseNone && event.timestamp - _lastScroll >= delay;
+    if (boundary || phase == NSEventPhaseBegan || newBurst) {
+        _scrolledMonth = NO;
+        _scrollDelta = 0;
+    }
+    if (boundary) return;
+    _lastScroll = event.timestamp;
+    BOOL gesture = event.hasPreciseScrollingDeltas || phase != NSEventPhaseNone;
+    if (gesture && _scrolledMonth) return;
+
+    CGFloat delta = event.scrollingDeltaY;
+    if (!delta) return;
+    if (event.hasPreciseScrollingDeltas) {
+        _scrollDelta += delta;
+        if (fabs(_scrollDelta) < 12) return;
+        delta = _scrollDelta;
+    }
+    if (event.timestamp - _lastMonthScroll < delay) return;
+    _scrollDelta = 0;
+    _scrolledMonth = gesture;
+    _lastMonthScroll = event.timestamp;
+    NSDate *month = [Calendar() dateByAddingUnit:NSCalendarUnitMonth value:delta < 0 ? 1 : -1
+                                         toDate:self.month options:0];
+    [self showMonth:month];
+}
+
 - (BOOL)handleClickAtPoint:(NSPoint)point {
     if (!NSPointInRect(point, self.visibleRect)) return NO;
     CGFloat width = NSWidth(self.bounds), columnWidth = width / 7;
     if (point.y < HeaderHeight) {
-        NSInteger step = point.x < 32 ? -1 : (point.x >= width - 32 ? 1 : 0);
-        if (!step) return NO;
-        self.month = [Calendar() dateByAddingUnit:NSCalendarUnitMonth value:step toDate:self.month options:0];
-        self.selectDay(@"", NSZeroRect);
-        self.needsDisplay = YES;
+        [self showMonth:CurrentMonth()];
         return YES;
     } else if (point.y >= HeaderHeight + WeekdayHeight) {
         NSInteger row = (NSInteger)((point.y - HeaderHeight - WeekdayHeight) / DayHeight);
@@ -168,7 +211,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 }
 
 static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString *identifier, id target, SEL action) {
-    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:10
+    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:11
         weight:NSFontWeightRegular scale:NSImageSymbolScaleMedium];
     NSImage *image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
         imageWithSymbolConfiguration:configuration];
@@ -182,13 +225,12 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 }
 
 @interface LoopEventRow : NSView
-@property (nonatomic, getter=isHovered) BOOL hovered;
-@property (nonatomic, readonly) CGFloat notesHeight;
+@property (nonatomic, copy, readonly) NSString *notes;
 - (instancetype)initWithEvent:(NSDictionary *)event width:(CGFloat)width target:(id)target;
+- (void)setHovered:(BOOL)hovered;
 @end
 
 @implementation LoopEventRow {
-    NSTextField *_title, *_notes;
     LoopEventButton *_edit, *_remove;
 }
 
@@ -196,53 +238,35 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     self = [super initWithFrame:NSMakeRect(0, 0, width, RowHeight)];
     if (!self) return nil;
 
-    const CGFloat titleX = 42, buttonWidth = 18;
+    const CGFloat titleX = 42, buttonWidth = 18, gap = 6;
+    CGFloat editX = width - 2 * buttonWidth - gap;
     NSTextField *time = EventLabel(event[@"time"], NSColor.secondaryLabelColor);
     time.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
     time.frame = NSMakeRect(0, 5, titleX, 16);
     [self addSubview:time];
 
-    _title = EventLabel(event[@"title"], NSColor.labelColor);
-    _title.lineBreakMode = NSLineBreakByTruncatingTail;
-    _title.frame = NSMakeRect(titleX, 5, width - titleX, 16);
-    [self addSubview:_title];
-
-    NSString *notes = [event[@"notes"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (notes.length) {
-        _notes = [NSTextField wrappingLabelWithString:notes];
-        _notes.font = [NSFont systemFontOfSize:10];
-        _notes.textColor = NSColor.secondaryLabelColor;
-        _notes.maximumNumberOfLines = 3;
-        _notes.cell.truncatesLastVisibleLine = YES;
-        CGFloat notesWidth = width - titleX;
-        CGFloat height = ceil([notes boundingRectWithSize:NSMakeSize(notesWidth - 4, CGFLOAT_MAX)
-            options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-            attributes:@{NSFontAttributeName: _notes.font}].size.height);
-        CGFloat lineHeight = ceil([[NSLayoutManager new] defaultLineHeightForFont:_notes.font]);
-        _notesHeight = MIN(height, 3 * lineHeight) + 4;
-        _notes.frame = NSMakeRect(titleX, RowHeight - 2, notesWidth, _notesHeight);
-        [self addSubview:_notes];
-    }
+    NSTextField *title = EventLabel(event[@"title"], NSColor.labelColor);
+    title.lineBreakMode = NSLineBreakByTruncatingTail;
+    title.maximumNumberOfLines = 1;
+    title.frame = NSMakeRect(titleX, 5, editX - gap - titleX, 16);
+    [self addSubview:title];
+    _notes = [event[@"notes"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 
     _edit = EventAction(@"pencil", [@"Sửa " stringByAppendingString:event[@"title"]], event[@"id"], target, @selector(editEvent:));
     _remove = EventAction(@"xmark", [@"Xoá " stringByAppendingString:event[@"title"]], event[@"id"], target, @selector(deleteEvent:));
-    _edit.frame = NSMakeRect(width - 2 * buttonWidth, 3, buttonWidth, 20);
+    _edit.frame = NSMakeRect(editX, 3, buttonWidth, 20);
     _remove.frame = NSMakeRect(width - buttonWidth, 3, buttonWidth, 20);
     [self addSubview:_edit];
     [self addSubview:_remove];
-    self.hovered = NO;
+    [self setHovered:NO];
     return self;
 }
 
 - (BOOL)isFlipped { return YES; }
 
 - (void)setHovered:(BOOL)hovered {
-    _hovered = hovered;
-    _notes.hidden = _edit.hidden = _remove.hidden = !hovered;
+    _edit.hidden = _remove.hidden = !hovered;
     _edit.contentTintColor = _remove.contentTintColor = NSColor.tertiaryLabelColor;
-    NSRect title = _title.frame;
-    title.size.width = (hovered ? NSMinX(_edit.frame) - 4 : NSWidth(self.bounds)) - NSMinX(title);
-    _title.frame = title;
 }
 @end
 
@@ -258,12 +282,14 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     NSStackView *_listPage, *_form;
     NSScrollView *_list;
     LoopEventList *_document;
-    NSLayoutConstraint *_listHeight;
+    NSLayoutConstraint *_listHeight, *_detailWidth, *_detailHeight;
     NSTextField *_time, *_title, *_notes, *_hint;
     NSButton *_save;
     NSArray<NSDictionary *> *_events, *_shownEvents;
     NSArray<LoopEventRow *> *_rows;
     LoopEventRow *_hoveredRow;
+    NSPanel *_notesPanel;
+    NSTextField *_notesLabel;
     NSPoint _pointer;
     NSString *_editingID;
     NSArray<NSString *> *_submitted;
@@ -279,9 +305,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     self.alignment = NSLayoutAttributeLeading;
 
     _month = [LoopMonthView new];
-    NSDate *firstDay;
-    [Calendar() rangeOfUnit:NSCalendarUnitMonth startDate:&firstDay interval:NULL forDate:NSDate.date];
-    _month.month = firstDay;
+    _month.month = CurrentMonth();
     _month.accessibilityLabel = @"Lịch tháng";
     __weak LoopCalendar *weakSelf = self;
     _month.selectDay = ^(NSString *day, NSRect rect) { [weakSelf select:day relativeTo:rect]; };
@@ -316,6 +340,9 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     _list.automaticallyAdjustsContentInsets = NO;
     _list.scrollerStyle = NSScrollerStyleOverlay;
     _list.autohidesScrollers = YES;
+    _list.contentView.postsBoundsChangedNotifications = YES;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(listScrolled:)
+        name:NSViewBoundsDidChangeNotification object:_list.contentView];
     _listHeight = [_list.heightAnchor constraintEqualToConstant:RowHeight];
     _listHeight.active = YES;
     NSButton *add = [self inputButton:@"+ Thêm" width:60 action:@selector(newEvent:)];
@@ -338,6 +365,10 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     _form.hidden = YES;
 
     _detail = [LoopEventDetail new];
+    _detail.translatesAutoresizingMaskIntoConstraints = NO;
+    _detailWidth = [_detail.widthAnchor constraintEqualToConstant:PopoverWidth + 2 * PopoverPadding];
+    _detailHeight = [_detail.heightAnchor constraintEqualToConstant:2 * PopoverPadding];
+    [NSLayoutConstraint activateConstraints:@[_detailWidth, _detailHeight]];
     __weak LoopCalendar *weakSelf = self;
     _detail.pointerMoved = ^{ [weakSelf updateHover]; };
     [_detail addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
@@ -418,13 +449,18 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 }
 
 - (void)fitPopover {
-    // The content size excludes the arrow, even when the background extends into it.
     NSStackView *page = _form.hidden ? _listPage : _form;
-    NSSize size = NSMakeSize(PopoverWidth, ceil(page.fittingSize.height) + 2 * PopoverPadding);
+    NSEdgeInsets insets = _detail.safeAreaInsets;
+    // NSPopover also reads the root view's fittingSize when laying out its window.
+    _detailWidth.constant = PopoverWidth + insets.left + insets.right;
+    _detailHeight.constant = ceil(page.fittingSize.height) + 2 * PopoverPadding + insets.top + insets.bottom;
+    NSSize size = NSMakeSize(_detailWidth.constant, _detailHeight.constant);
     if (!NSEqualSizes(size, _popover.contentSize)) _popover.contentSize = size;
 }
 
 - (void)popoverDidShow:(NSNotification *)notification {
+    [_detail layoutSubtreeIfNeeded];
+    [self fitPopover];
     NSWindow *window = _detail.window;
     window.level = MAX(window.level, _month.window.level + 1);
     window.acceptsMouseMovedEvents = YES;
@@ -462,7 +498,12 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
         // NSPopover owns its window, so forward editing shortcuts from its local key monitor.
         if (event.window == _detail.window && LoopPerformEditingKeyEquivalent(event, event.window)) return nil;
     } else if (event.type == NSEventTypeScrollWheel) {
-        if (event.window == _detail.window) [self hoverRow:nil];
+        [self clearHover];
+        if (event.window == parent && NSPointInRect([_month convertPoint:event.locationInWindow fromView:nil],
+                                                    _month.visibleRect)) {
+            [_month scrollWheel:event];
+            return nil;
+        }
     } else if (event.window != _detail.window) {
         // Handle clicks on the calendar before AppKit dismisses the transient popover.
         if (event.type == NSEventTypeLeftMouseDown && event.window == parent &&
@@ -480,6 +521,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 }
 
 - (void)stopMonitoringPopover {
+    [self clearHover];
     if (_popoverMonitor) [NSEvent removeMonitor:_popoverMonitor];
     if (_outsideMonitor) [NSEvent removeMonitor:_outsideMonitor];
     _popoverMonitor = _outsideMonitor = nil;
@@ -490,10 +532,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
         _events = [events copy];
         _month.markedDays = [NSSet setWithArray:[events valueForKey:@"date"]];
         _month.needsDisplay = YES;
-        if (_popover.isShown && _form.hidden && [self rebuildList]) {
-            [self layoutRows];
-            [self fitPopover];
-        }
+        if (_popover.isShown && _form.hidden && [self rebuildList]) [self fitPopover];
     }
     if (added && _submitted) {
         NSArray<NSString *> *submitted = _submitted;
@@ -518,14 +557,17 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     [events sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"time" ascending:YES]]];
     if ([events isEqual:_shownEvents]) return NO;
     _shownEvents = events;
-    _hoveredRow = nil;
+    [self clearHover];
     _list.hasVerticalScroller = events.count > VisibleEvents;
     CGFloat width = PopoverWidth - 2 * PopoverPadding;
-    _document = [[LoopEventList alloc] initWithFrame:NSMakeRect(0, 0, width, RowHeight)];
+    CGFloat docHeight = MAX(events.count, 1) * RowHeight;
+    CGFloat scrollerWidth = _list.hasVerticalScroller ? [NSScroller scrollerWidthForControlSize:_list.verticalScroller.controlSize
+        scrollerStyle:_list.scrollerStyle] : 0;
+    _document = [[LoopEventList alloc] initWithFrame:NSMakeRect(0, 0, width, docHeight)];
     NSMutableArray<LoopEventRow *> *rows = [NSMutableArray array];
     for (NSDictionary *event in events) {
-        LoopEventRow *row = [[LoopEventRow alloc] initWithEvent:event
-            width:width - (_list.hasVerticalScroller ? 10 : 0) target:self];
+        LoopEventRow *row = [[LoopEventRow alloc] initWithEvent:event width:width - scrollerWidth target:self];
+        [row setFrameOrigin:NSMakePoint(0, rows.count * RowHeight)];
         [rows addObject:row];
         [_document addSubview:row];
     }
@@ -536,25 +578,20 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
         [_document addSubview:empty];
     }
     _list.documentView = _document;
+    _listHeight.constant = MIN(docHeight, VisibleEvents * RowHeight);
     return YES;
 }
 
-- (void)layoutRows {
-    CGFloat y = 0;
-    for (LoopEventRow *row in _rows) {
-        NSRect frame = row.frame;
-        frame.origin.y = y;
-        frame.size.height = RowHeight + (row.isHovered ? row.notesHeight : 0);
-        row.frame = frame;
-        y += NSHeight(frame);
-    }
-    [_document setFrameSize:NSMakeSize(NSWidth(_document.frame), MAX(y, RowHeight))];
-    _listHeight.constant = MIN(MAX(_rows.count, 1), VisibleEvents) * RowHeight + _hoveredRow.notesHeight;
+- (void)clearHover {
+    _pointer = NSEvent.mouseLocation;
+    [self hoverRow:nil];
 }
+
+- (void)listScrolled:(NSNotification *)notification { [self clearHover]; }
 
 - (void)updateHover {
     if (!_popover.isShown || !_form.hidden) return;
-    // Resizing the popover can emit tracking events while the pointer is still.
+    // Scrolling can emit tracking events while the pointer is still.
     NSPoint pointer = NSEvent.mouseLocation;
     if (NSEqualPoints(_pointer, pointer)) return;
     _pointer = pointer;
@@ -574,11 +611,56 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 
 - (void)hoverRow:(LoopEventRow *)row {
     if (row == _hoveredRow) return;
-    _hoveredRow.hovered = NO;
+    [_notesPanel.parentWindow removeChildWindow:_notesPanel];
+    [_notesPanel orderOut:nil];
+    [_hoveredRow setHovered:NO];
     _hoveredRow = row;
-    _hoveredRow.hovered = YES;
-    [self layoutRows];
-    [self fitPopover];
+    [_hoveredRow setHovered:YES];
+    if (row.notes.length) [self showNotesForRow:row];
+}
+
+- (void)showNotesForRow:(LoopEventRow *)row {
+    if (!_notesPanel) {
+        _notesPanel = [[NSPanel alloc] initWithContentRect:NSZeroRect
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        _notesPanel.ignoresMouseEvents = YES;
+        _notesPanel.opaque = NO;
+        _notesPanel.backgroundColor = NSColor.clearColor;
+        _notesPanel.hasShadow = NO;
+
+        NSView *surface = [NSView new];
+        surface.wantsLayer = YES;
+        surface.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.9].CGColor;
+        surface.layer.cornerRadius = 7;
+        _notesPanel.contentView = surface;
+        _notesLabel = [NSTextField wrappingLabelWithString:@""];
+        _notesLabel.font = [NSFont systemFontOfSize:12];
+        _notesLabel.textColor = NSColor.whiteColor;
+        _notesLabel.maximumNumberOfLines = 3;
+        _notesLabel.cell.truncatesLastVisibleLine = YES;
+        [surface addSubview:_notesLabel];
+    }
+
+    const CGFloat padX = 10, padY = 5;
+    _notesLabel.stringValue = row.notes;
+    CGFloat textWidth = MIN(240 - 2 * padX,
+        ceil([row.notes sizeWithAttributes:@{NSFontAttributeName: _notesLabel.font}].width) + 4);
+    CGFloat textHeight = ceil([_notesLabel sizeThatFits:NSMakeSize(textWidth, CGFLOAT_MAX)].height);
+    _notesLabel.frame = NSMakeRect(padX, padY, textWidth, textHeight);
+
+    NSWindow *window = row.window;
+    NSRect anchor = [window convertRectToScreen:[row convertRect:row.visibleRect toView:nil]];
+    CGFloat width = textWidth + 2 * padX;
+    CGFloat x = round(NSMidX(anchor) - width / 2);
+    if (window.screen) {
+        NSRect screen = window.screen.frame;
+        x = MAX(NSMinX(screen), MIN(x, NSMaxX(screen) - width));
+    }
+    _notesPanel.level = window.level;
+    [_notesPanel setFrame:NSMakeRect(x, NSMaxY(anchor) + 4, width, textHeight + 2 * padY) display:YES];
+    [window addChildWindow:_notesPanel ordered:NSWindowAbove];
+    [_notesPanel orderFront:nil];
 }
 
 - (void)showList:(id)sender {
@@ -586,11 +668,8 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
     [_detail.window makeFirstResponder:_detail];
     _form.hidden = YES;
     _listPage.hidden = NO;
-    _pointer = NSEvent.mouseLocation;
-    _hoveredRow.hovered = NO;
-    _hoveredRow = nil;
+    [self clearHover];
     [self rebuildList];
-    [self layoutRows];
     [self fitPopover];
 }
 
@@ -607,6 +686,7 @@ static LoopEventButton *EventAction(NSString *symbol, NSString *label, NSString 
 }
 
 - (void)showForm:(NSDictionary *)event {
+    [self clearHover];
     _editingID = event[@"id"];
     NSInteger hour = [Calendar() component:NSCalendarUnitHour fromDate:NSDate.date];
     _time.stringValue = event[@"time"] ?: [NSString stringWithFormat:@"%02ld:00", (long)((hour + 1) % 24)];
