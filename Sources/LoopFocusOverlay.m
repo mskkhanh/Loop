@@ -14,6 +14,14 @@ static NSRect FrameOnScreen(NSRect frame, NSRect bounds) {
     return frame;
 }
 
+static NSRect DefaultPillFrame(NSSize size, NSScreen *screen) {
+    if (!screen) return NSZeroRect;
+    NSRect bounds = screen.frame;
+    CGFloat top = NSMaxY(bounds) - MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness + 2);
+    return FrameOnScreen(NSMakeRect(NSMidX(bounds) - size.width / 2, top - size.height,
+                                    size.width, size.height), bounds);
+}
+
 static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screens) {
     NSRect closest = frame;
     CGFloat distance = CGFLOAT_MAX;
@@ -440,29 +448,36 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 // Use the saved position if it is still on a screen. Otherwise, centre the clock below the first screen's notch or menu bar.
 - (NSRect)frameForPillSize:(NSSize)size {
     NSArray<NSScreen *> *screens = NSScreen.screens;
-    NSScreen *screen = screens.firstObject;
-    if (!screen) return NSZeroRect;
-    CGFloat top = NSMaxY(screen.frame) - MAX(screen.safeAreaInsets.top, NSStatusBar.systemStatusBar.thickness + 2);
-    NSPoint position = NSMakePoint(NSMidX(screen.frame), top);
     NSDictionary *stored = [NSUserDefaults.standardUserDefaults dictionaryForKey:ClockPositionKey];
     NSNumber *x = stored[@"x"], *y = stored[@"y"];
     if ([x isKindOfClass:NSNumber.class] && [y isKindOfClass:NSNumber.class]) {
         NSPoint saved = NSMakePoint(x.doubleValue, y.doubleValue);
         for (NSScreen *candidate in screens) {
             if (!NSPointInRect(NSMakePoint(saved.x, saved.y - PillHeight / 2), candidate.frame)) continue;
-            screen = candidate;
-            position = saved;
-            break;
+            return FrameOnScreen(NSMakeRect(saved.x - size.width / 2, saved.y - size.height,
+                                            size.width, size.height), candidate.frame);
         }
     }
-    return FrameOnScreen(NSMakeRect(position.x - size.width / 2, position.y - size.height,
-                                    size.width, size.height), screen.frame);
+    return DefaultPillFrame(size, screens.firstObject);
+}
+
+- (NSSize)idlePillSize {
+    CGFloat width = [@"00:00" sizeWithAttributes:@{NSFontAttributeName: _label.font}].width;
+    return NSMakeSize(ceil(width) + 2 * PillPadding, PillHeight);
 }
 
 - (NSRect)pillFrame {
+    return _panel.isVisible ? _panel.frame : [self frameForPillSize:self.idlePillSize];
+}
+
+- (NSRect)windowAnchor {
     if (_panel.isVisible) return _panel.frame;
-    CGFloat width = [@"00:00" sizeWithAttributes:@{NSFontAttributeName: _label.font}].width;
-    return [self frameForPillSize:NSMakeSize(ceil(width) + 2 * PillPadding, PillHeight)];
+    NSPoint pointer = NSEvent.mouseLocation;
+    NSArray<NSScreen *> *screens = NSScreen.screens;
+    for (NSScreen *screen in screens) {
+        if (NSPointInRect(pointer, screen.frame)) return DefaultPillFrame(self.idlePillSize, screen);
+    }
+    return DefaultPillFrame(self.idlePillSize, screens.firstObject);
 }
 
 - (void)place {

@@ -2,8 +2,11 @@
 #import "LoopFocusFormat.h"
 #import "LoopLayout.h"
 
-static const CGFloat HeaderHeight = 24, WeekdayHeight = 16, DayHeight = 27, WeekColumnWidth = 48;
-static const NSInteger WeekRows = 6;
+enum {
+    HeaderHeight = 24, WeekdayHeight = 16, DayHeight = 27, WeekColumnWidth = 48, WeekRows = 6,
+    WeekGridBottom = HeaderHeight + WeekdayHeight + WeekRows * DayHeight,
+    NextWeekTop = WeekGridBottom - 6, WeekFooterHeight = 10,
+};
 static const NSCalendarUnit DateUnits = NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay;
 static const CGFloat PopoverWidth = 270, PopoverPadding = 12, RowHeight = 26;
 static const NSUInteger VisibleEvents = 6;
@@ -71,8 +74,8 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
         NSButton *next = CalendarAction(@"chevron.down", @"Tiến một tuần", 9, self, @selector(weekClicked:));
         previous.tag = -1;
         next.tag = 1;
-        previous.frame = NSMakeRect(0, 0, WeekColumnWidth / 2, HeaderHeight);
-        next.frame = NSOffsetRect(previous.frame, WeekColumnWidth / 2, 0);
+        previous.frame = NSMakeRect(0, 0, WeekColumnWidth, HeaderHeight);
+        next.frame = NSMakeRect(0, NextWeekTop, WeekColumnWidth, WeekGridBottom + WeekFooterHeight - NextWeekTop);
         [self addSubview:previous];
         [self addSubview:next];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(dayChanged:)
@@ -96,7 +99,7 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
     NSString *todayKey = DateKey([calendar components:DateUnits fromDate:NSDate.date]);
     NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
     center.alignment = NSTextAlignmentCenter;
-    NSDictionary *normal = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular],
+    NSDictionary *normal = @{NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:LoopNoteSize weight:NSFontWeightRegular],
                              NSForegroundColorAttributeName: NSColor.labelColor, NSParagraphStyleAttributeName: center};
     NSMutableDictionary *current = [normal mutableCopy];
     NSColor *todayColor = LoopAccentColor();
@@ -196,13 +199,16 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 
 - (BOOL)handleClickAtPoint:(NSPoint)point {
     if (!NSPointInRect(point, self.visibleRect)) return NO;
-    if (point.y < HeaderHeight) {
-        if (point.x < WeekColumnWidth) [self shiftWeek:point.x < WeekColumnWidth / 2 ? -1 : 1];
-        else [self showFirstWeek:_openingWeek];
+    if (point.x < WeekColumnWidth) {
+        if (point.y < HeaderHeight) [self shiftWeek:-1];
+        else if (point.y >= NextWeekTop) [self shiftWeek:1];
         return YES;
     }
-    if (point.x < WeekColumnWidth) return YES;
-    if (point.y < HeaderHeight + WeekdayHeight) return NO;
+    if (point.y < HeaderHeight) {
+        [self showFirstWeek:_openingWeek];
+        return YES;
+    }
+    if (point.y < HeaderHeight + WeekdayHeight || point.y >= WeekGridBottom) return NO;
     CGFloat columnWidth = self.dayColumnWidth;
     NSInteger row = (NSInteger)((point.y - HeaderHeight - WeekdayHeight) / DayHeight);
     NSInteger column = (NSInteger)((point.x - WeekColumnWidth) / columnWidth);
@@ -233,13 +239,6 @@ static LoopCalendarButton *CalendarAction(NSString *symbol, NSString *label, CGF
 - (void)mouseExited:(NSEvent *)event { self.pointerMoved(); }
 @end
 
-static NSTextField *EventLabel(NSString *text, NSColor *color) {
-    NSTextField *label = [NSTextField labelWithString:text];
-    label.font = [NSFont systemFontOfSize:11];
-    label.textColor = color;
-    return label;
-}
-
 static NSStackView *EventPage(NSArray<NSView *> *views) {
     NSStackView *page = [NSStackView stackViewWithViews:views];
     page.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -264,12 +263,12 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 
     const CGFloat titleX = 42, buttonWidth = 18, gap = 6;
     CGFloat editX = width - 2 * buttonWidth - gap;
-    NSTextField *time = EventLabel(event[@"time"], NSColor.secondaryLabelColor);
-    time.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+    NSTextField *time = LoopLabel(event[@"time"], LoopNoteSize, NSColor.secondaryLabelColor);
+    time.font = [NSFont monospacedDigitSystemFontOfSize:LoopNoteSize weight:NSFontWeightRegular];
     time.frame = NSMakeRect(0, 5, titleX, 16);
     [self addSubview:time];
 
-    NSTextField *title = EventLabel(event[@"title"], NSColor.labelColor);
+    NSTextField *title = LoopLabel(event[@"title"], LoopLabelSize, NSColor.labelColor);
     title.lineBreakMode = NSLineBreakByTruncatingTail;
     title.maximumNumberOfLines = 1;
     title.frame = NSMakeRect(titleX, 5, editX - gap - titleX, 16);
@@ -335,7 +334,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     [self addArrangedSubview:_month];
     [NSLayoutConstraint activateConstraints:@[
         [_month.widthAnchor constraintEqualToAnchor:self.widthAnchor],
-        [_month.heightAnchor constraintEqualToConstant:HeaderHeight + WeekdayHeight + WeekRows * DayHeight],
+        [_month.heightAnchor constraintEqualToConstant:WeekGridBottom + WeekFooterHeight],
     ]];
     return self;
 }
@@ -373,14 +372,14 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
     _listPage = EventPage(@[_list, add]);
 
     _time = [self field:@"HH:mm"];
-    _time.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+    _time.font = [NSFont monospacedDigitSystemFontOfSize:LoopLabelSize weight:NSFontWeightRegular];
     [_time.widthAnchor constraintEqualToConstant:60].active = YES;
     _title = [self field:@"Tên sự kiện"];
     _notes = [self field:@"Ghi chú"];
     _back = [self inputButton:@"‹" width:24 action:@selector(showList:)];
     _back.accessibilityLabel = @"Quay lại";
     _save = [self inputButton:@"Thêm" width:52 action:@selector(saveEvent:)];
-    _hint = EventLabel(@"", NSColor.secondaryLabelColor);
+    _hint = LoopLabel(@"", LoopNoteSize, NSColor.secondaryLabelColor);
     _hint.hidden = YES;
     NSStackView *row = [NSStackView stackViewWithViews:@[_back, _time, [NSView new], _save]];
     row.spacing = 6;
@@ -402,7 +401,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingInVisibleRect | NSTrackingActiveAlways
         owner:_detail userInfo:nil]];
     _detail.wantsLayer = YES;
-    _detail.layer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:1].CGColor;
+    _detail.layer.backgroundColor = [NSColor colorWithWhite:LoopBackgroundWhite alpha:1].CGColor;
     NSLayoutGuide *area = _detail.safeAreaLayoutGuide;
     for (NSStackView *page in @[_listPage, _form]) {
         page.translatesAutoresizingMaskIntoConstraints = NO;
@@ -427,7 +426,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 - (NSButton *)inputButton:(NSString *)title width:(CGFloat)width action:(SEL)action {
     NSButton *button = [LoopCalendarButton buttonWithTitle:title target:self action:action];
     button.bordered = NO;
-    button.font = [NSFont systemFontOfSize:11];
+    button.font = [NSFont systemFontOfSize:LoopLabelSize];
     LoopStyleInput(button);
     [button.widthAnchor constraintEqualToConstant:width].active = YES;
     [button.heightAnchor constraintEqualToConstant:RowHeight].active = YES;
@@ -437,7 +436,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 - (NSTextField *)field:(NSString *)placeholder {
     NSTextField *field = [[LoopTaskField alloc] initWithFrame:NSZeroRect];
     field.controlSize = NSControlSizeSmall;
-    field.font = [NSFont systemFontOfSize:12];
+    field.font = [NSFont systemFontOfSize:LoopLabelSize];
     LoopStyleInput(field);
     field.placeholderString = placeholder;
     field.accessibilityLabel = placeholder;
@@ -666,10 +665,10 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         NSView *surface = [NSView new];
         surface.wantsLayer = YES;
         surface.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.9].CGColor;
-        surface.layer.cornerRadius = 7;
+        surface.layer.cornerRadius = LoopCornerRadius;
         _notesPanel.contentView = surface;
         _notesLabel = [NSTextField wrappingLabelWithString:@""];
-        _notesLabel.font = [NSFont systemFontOfSize:12];
+        _notesLabel.font = [NSFont systemFontOfSize:LoopNoteSize];
         _notesLabel.textColor = NSColor.whiteColor;
         _notesLabel.maximumNumberOfLines = 3;
         _notesLabel.cell.truncatesLastVisibleLine = YES;

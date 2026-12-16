@@ -13,8 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL focusWindowOpen;
 @property (nonatomic, copy, nullable) void (^onFrameChange)(NSRect);
 @property (nonatomic, readonly) NSRect visiblePillFrame;
-// The current frame, or where the pill would appear while hidden.
-@property (nonatomic, readonly) NSRect pillFrame;
+// The visible pill or its default position on the pointer's screen.
+@property (nonatomic, readonly) NSRect windowAnchor;
 - (void)showTitle:(nullable NSString *)title task:(NSString *)task showTask:(BOOL)showTask showClock:(BOOL)showClock;
 - (void)showEvent:(NSDictionary *)event;
 @end

@@ -7,14 +7,18 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSString *typedText;
 @end
 
-// Shared pieces of the dark settings-style windows: a small heading, a rounded group of rows and a row.
-NSTextField *LoopHeading(NSString *name);
+@interface LoopToggle : NSButton
+@end
+
+extern const CGFloat LoopCornerRadius, LoopBackgroundWhite, LoopLabelSize, LoopNoteSize, LoopSettingsRowHeight;
+
+NSTextField *LoopLabel(NSString *text, CGFloat size, NSColor *color);
+void LoopSetButtonTitle(NSButton *button, CGFloat size, NSColor *color);
 void LoopStyleInput(NSView *view);
 NSTextView *_Nullable LoopActiveFieldEditor(NSWindow *window);
 BOOL LoopPerformEditingKeyEquivalent(NSEvent *event, NSWindow *window);
-NSBox *LoopGroup(NSArray<NSStackView *> *rows);
-// The same rows without the frame, the fill or the dividers.
-NSStackView *LoopPlainGroup(NSArray<NSStackView *> *rows);
-NSStackView *LoopRow(NSString *name, NSView *control, NSTextField *_Nullable status);
+NSStackView *LoopPlainGroup(NSArray<NSView *> *rows);
+NSStackView *LoopRow(NSString *name, NSView *control);
+void LoopWrapChips(NSStackView *group, NSArray<NSView *> *chips, CGFloat availableWidth);
 
 NS_ASSUME_NONNULL_END

@@ -1,11 +1,13 @@
 #import "LoopFocusWindow.h"
 #import "LoopCalendar.h"
+#import "LoopFocusFormat.h"
 #import "LoopLayout.h"
 #import "LoopSettings.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 static const NSInteger MaxWorkMinutes = 180, MaxBreakMinutes = 60, MaxBlockedApps = 8;
 static const CGFloat FocusWidth = 360, PillGap = 6, HorizontalPadding = 16, VerticalPadding = 10;
+static const CGFloat SettingsWidth = FocusWidth - 2 * HorizontalPadding;
 static const CGFloat FooterHeight = 18, FooterGap = 8, MinuteBadgeX = 11;
 
 // The times can be typed. These are the values in each drop-down list.
@@ -131,7 +133,30 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, copy) NSArray<NSDictionary *> *days;
 @end
 
-@implementation LoopBars
+@implementation LoopBars {
+    BOOL _hovering;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingInVisibleRect | NSTrackingActiveAlways
+        owner:self userInfo:nil]];
+    return self;
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    _hovering = YES;
+    self.needsDisplay = YES;
+}
+
+- (void)mouseMoved:(NSEvent *)event { self.needsDisplay = YES; }
+
+- (void)mouseExited:(NSEvent *)event {
+    _hovering = NO;
+    self.needsDisplay = YES;
+}
 
 - (void)setDays:(NSArray<NSDictionary *> *)days {
     _days = [days copy];
@@ -141,17 +166,18 @@ static NSString *FormatCompact(double seconds) {
 
 - (void)drawRect:(NSRect)dirtyRect {
     if (!self.days.count) return;
-    const CGFloat labelHeight = 20, valueHeight = 18;
+    const CGFloat labelHeight = 16, valueHeight = 16;
     CGFloat height = NSHeight(self.bounds) - labelHeight - valueHeight;
     CGFloat slot = NSWidth(self.bounds) / self.days.count;
-    CGFloat width = MIN(36, slot - 8);
+    CGFloat width = MIN(26, slot - 8);
+    NSPoint pointer = [self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     double most = 1;
     for (NSDictionary *day in self.days) most = MAX(most, [day[@"seconds"] doubleValue]);
     NSMutableParagraphStyle *center = [NSMutableParagraphStyle new];
     center.alignment = NSTextAlignmentCenter;
-    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
-    NSFont *bold = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightSemibold];
-    NSDictionary *small = @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.secondaryLabelColor,
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:LoopNoteSize weight:NSFontWeightRegular];
+    NSFont *bold = [NSFont monospacedDigitSystemFontOfSize:LoopNoteSize weight:NSFontWeightSemibold];
+    NSDictionary *small = @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.tertiaryLabelColor,
                             NSParagraphStyleAttributeName: center};
     NSDictionary *strong = @{NSFontAttributeName: bold, NSForegroundColorAttributeName: NSColor.labelColor,
                              NSParagraphStyleAttributeName: center};
@@ -163,11 +189,11 @@ static NSString *FormatCompact(double seconds) {
         double seconds = [self.days[i][@"seconds"] doubleValue];
         CGFloat x = i * slot + (slot - width) / 2;
         CGFloat bar = seconds > 0 ? MAX(4, (CGFloat)(seconds / most) * height) : 0;
-        NSColor *color = NSColor.controlAccentColor;
-        [(today ? color : [color colorWithAlphaComponent:0.45]) setFill];
-        if (bar > 0) [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x, labelHeight, width, bar) xRadius:5 yRadius:5] fill];
+        NSRect column = NSMakeRect(x, labelHeight, width, bar);
+        [(today ? LoopAccentColor() : [NSColor colorWithWhite:1 alpha:0.25]) setFill];
+        if (bar > 0) [[NSBezierPath bezierPathWithRoundedRect:column xRadius:4 yRadius:4] fill];
         [self.days[i][@"label"] drawInRect:NSMakeRect(i * slot, 0, slot, labelHeight - 4) withAttributes:today ? strong : small];
-        if (seconds >= 30) {
+        if (today || (_hovering && NSPointInRect(pointer, column))) {
             [FormatCompact(seconds) drawInRect:NSMakeRect(i * slot, labelHeight + bar + 2, slot, valueHeight) withAttributes:today ? strong : small];
         }
     }
@@ -218,8 +244,11 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) NSScrollView *scroll;
 @property (nonatomic, strong) LoopCalendar *calendar;
 @property (nonatomic) NSRect anchor;
-@property (nonatomic) BOOL abovePill;
-@property (nonatomic) CGFloat minimumPageHeight;
+@property (nonatomic) BOOL needsPlacement;
+@property (nonatomic, strong) NSStackView *footer;
+@property (nonatomic, strong) NSStackView *settingsHeader;
+@property (nonatomic, strong) NSLayoutConstraint *scrollToFooter;
+@property (nonatomic, strong) NSLayoutConstraint *scrollToBottom;
 @property (nonatomic, strong) NSTextField *taskField;
 @property (nonatomic, copy) NSArray<NSButton *> *settingsTabs;
 @property (nonatomic, strong) NSStackView *timerPanel;
@@ -228,6 +257,8 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) NSStackView *statsPanel;
 @property (nonatomic, strong) LoopSettings *backgroundSettings;
 @property (nonatomic, strong) NSTextField *captureShortcut;
+@property (nonatomic, strong) NSStackView *captureInfo;
+@property (nonatomic, strong) NSButton *captureAction;
 @property (nonatomic, strong) LoopFocusIconButton *musicButton;
 @property (nonatomic, strong) LoopFocusIconButton *workButton;
 @property (nonatomic, strong) LoopFocusIconButton *breakButton;
@@ -238,8 +269,8 @@ static NSString *FormatCompact(double seconds) {
 @property (nonatomic, strong) NSWindow *minutesPrompt;
 @property (nonatomic) BOOL editingMinutes;
 @property (nonatomic, strong) NSOpenPanel *appPicker;
-@property (nonatomic, strong) NSSwitch *pillTask;
-@property (nonatomic, strong) NSSwitch *pillClock;
+@property (nonatomic, strong) LoopToggle *pillTask;
+@property (nonatomic, strong) LoopToggle *pillClock;
 @property (nonatomic, strong) NSStackView *appsHolder;
 @property (nonatomic, strong) NSButton *addAppButton;
 @property (nonatomic, copy) NSArray<NSDictionary *> *shownApps;
@@ -273,7 +304,7 @@ static NSString *FormatCompact(double seconds) {
     window.movableByWindowBackground = YES;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     window.releasedWhenClosed = NO;
-    window.autorecalculatesKeyViewLoop = NO;
+    window.autorecalculatesKeyViewLoop = YES;
     // Nearly black, darker than the default dark window grey.
     window.backgroundColor = [NSColor colorWithWhite:0.04 alpha:1];
 
@@ -302,17 +333,17 @@ static NSString *FormatCompact(double seconds) {
     _breakButton.tag = NO;
     _settingsButton = [[LoopFocusIconButton alloc] initWithSymbol:@"gearshape" label:@"Cài đặt"
         maxMinutes:0 target:self action:@selector(toggleSettings)];
-    NSStackView *footer = [NSStackView stackViewWithViews:@[_musicButton, _workButton, _breakButton, _settingsButton]];
-    footer.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    footer.alignment = NSLayoutAttributeCenterY;
-    footer.distribution = NSStackViewDistributionFill;
-    footer.spacing = 3;
-    footer.translatesAutoresizingMaskIntoConstraints = NO;
+    _footer = [NSStackView stackViewWithViews:@[_musicButton, _workButton, _breakButton, _settingsButton]];
+    _footer.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    _footer.alignment = NSLayoutAttributeCenterY;
+    _footer.distribution = NSStackViewDistributionFill;
+    _footer.spacing = 3;
+    _footer.translatesAutoresizingMaskIntoConstraints = NO;
 
     _message = [NSTextField wrappingLabelWithString:@""];
     _message.textColor = NSColor.secondaryLabelColor;
-    _message.font = [NSFont systemFontOfSize:11];
-    _message.preferredMaxLayoutWidth = FocusWidth - 2 * HorizontalPadding;
+    _message.font = [NSFont systemFontOfSize:LoopNoteSize];
+    _message.preferredMaxLayoutWidth = SettingsWidth;
     _message.hidden = YES;
 
     _settingsPanel = [self buildSettings];
@@ -338,18 +369,20 @@ static NSString *FormatCompact(double seconds) {
     _scroll.autohidesScrollers = YES;
     NSView *surface = window.contentView;
     [surface addSubview:_scroll];
-    [surface addSubview:footer];
+    [surface addSubview:_footer];
+    _scrollToFooter = [_scroll.bottomAnchor constraintEqualToAnchor:_footer.topAnchor constant:-FooterGap];
+    _scrollToBottom = [_scroll.bottomAnchor constraintEqualToAnchor:surface.bottomAnchor constant:-VerticalPadding];
     LoopFocusContent *document = [[LoopFocusContent alloc] initWithFrame:_scroll.bounds];
     _scroll.documentView = document;
     [document addSubview:_content];
     [NSLayoutConstraint activateConstraints:@[
-        [footer.heightAnchor constraintEqualToConstant:FooterHeight],
-        [footer.rightAnchor constraintEqualToAnchor:surface.rightAnchor constant:-HorizontalPadding],
-        [footer.bottomAnchor constraintEqualToAnchor:surface.bottomAnchor constant:-VerticalPadding],
+        [_footer.heightAnchor constraintEqualToConstant:FooterHeight],
+        [_footer.rightAnchor constraintEqualToAnchor:surface.rightAnchor constant:-HorizontalPadding],
+        [_footer.bottomAnchor constraintEqualToAnchor:surface.bottomAnchor constant:-VerticalPadding],
         [_scroll.topAnchor constraintEqualToAnchor:surface.topAnchor],
         [_scroll.leadingAnchor constraintEqualToAnchor:surface.leadingAnchor],
         [_scroll.trailingAnchor constraintEqualToAnchor:surface.trailingAnchor],
-        [_scroll.bottomAnchor constraintEqualToAnchor:footer.topAnchor constant:-FooterGap],
+        _scrollToFooter,
         [_content.topAnchor constraintEqualToAnchor:document.topAnchor constant:VerticalPadding],
         [_content.leadingAnchor constraintEqualToAnchor:document.leadingAnchor constant:HorizontalPadding],
         [_content.trailingAnchor constraintEqualToAnchor:document.trailingAnchor constant:-HorizontalPadding],
@@ -375,7 +408,6 @@ static NSString *FormatCompact(double seconds) {
     [self.calendar closePopover];
     [self.window makeFirstResponder:self.window.initialFirstResponder];
     [self.window orderOut:nil];
-    self.minimumPageHeight = 0;
     [self showTab:LoopFocusTabTimer];
 }
 
@@ -394,40 +426,33 @@ static NSString *FormatCompact(double seconds) {
         LoopActiveFieldEditor(self.window) || [self.calendar preventsPointerCloseAtPoint:point];
 }
 
-- (NSRect)musicAnchor {
-    return [self.window convertRectToScreen:[self.musicButton convertRect:self.musicButton.bounds toView:nil]];
-}
-
 #pragma mark Layout
 
-- (NSStackView *)settingsRow:(NSArray<NSView *> *)left right:(NSArray<NSView *> *)right {
-    NSStackView *row = [NSStackView new];
-    row.distribution = NSStackViewDistributionFillEqually;
-    row.spacing = 16;
-    for (NSArray<NSView *> *views in @[left, right]) {
-        NSStackView *column = [NSStackView stackViewWithViews:[views arrayByAddingObject:[NSView new]]];
-        column.distribution = NSStackViewDistributionFill;
-        column.spacing = 6;
-        [row addArrangedSubview:column];
-    }
-    return row;
+- (NSButton *)settingsAction:(NSString *)title color:(NSColor *)color action:(SEL)action {
+    NSButton *button = FlatButton([LoopChipButton buttonWithTitle:title target:self action:action]);
+    LoopSetButtonTitle(button, LoopLabelSize, color);
+    button.alignment = NSTextAlignmentLeft;
+    [button.heightAnchor constraintEqualToConstant:LoopSettingsRowHeight].active = YES;
+    return button;
 }
 
 - (NSStackView *)buildSettings {
     _pillTask = [self pillSwitch:@"Show task"];
     _pillClock = [self pillSwitch:@"Show time"];
-    NSStackView *pill = [self settingsRow:@[LoopHeading(_pillTask.accessibilityLabel), _pillTask]
-                                   right:@[LoopHeading(_pillClock.accessibilityLabel), _pillClock]];
-    NSButton *capture = [NSButton buttonWithTitle:@"Chụp" target:self action:@selector(startCapture)];
-    capture.controlSize = NSControlSizeSmall;
-    capture.accessibilityLabel = @"Chụp màn hình";
-    _captureShortcut = [NSTextField labelWithString:@""];
-    _captureShortcut.font = [NSFont systemFontOfSize:11];
-    _captureShortcut.textColor = NSColor.secondaryLabelColor;
-    _captureShortcut.hidden = YES;
-    _generalPanel = LoopPlainGroup(@[pill, LoopRow(@"Chụp màn hình", capture, _captureShortcut)]);
+    _captureShortcut = LoopLabel(@"", LoopNoteSize, NSColor.secondaryLabelColor);
+    _captureInfo = LoopRow(@"Chụp màn hình", _captureShortcut);
+    _captureAction = [self settingsAction:@"Chụp màn hình" color:NSColor.labelColor action:@selector(startCapture)];
+    _captureAction.hidden = YES;
+    _generalPanel = LoopPlainGroup(@[
+        LoopRow(_pillTask.accessibilityLabel, _pillTask),
+        LoopRow(_pillClock.accessibilityLabel, _pillClock),
+        _captureInfo, _captureAction,
+        [self settingsAction:@"Khôi phục âm nền có sẵn" color:NSColor.labelColor action:@selector(restoreSounds)],
+        [self settingsAction:@"Thoát Loop" color:[NSColor colorWithSRGBRed:0.92 green:0.54 blue:0.54 alpha:1]
+                      action:@selector(quitLoop)],
+    ]);
     _statsPanel = [self buildStats];
-    _backgroundSettings = [[LoopSettings alloc] initWithSend:self.send];
+    _backgroundSettings = [[LoopSettings alloc] initWithWidth:SettingsWidth send:self.send];
     _appsHolder = [NSStackView new];
     _appsHolder.orientation = NSUserInterfaceLayoutOrientationVertical;
     _appsHolder.alignment = NSLayoutAttributeLeading;
@@ -449,43 +474,38 @@ static NSString *FormatCompact(double seconds) {
     // The same size and look as an app chip. It follows the last one.
     LoopStyleInput(_addAppButton);
     [_addAppButton.widthAnchor constraintEqualToConstant:28].active = YES;
-    [_addAppButton.heightAnchor constraintEqualToConstant:24].active = YES;
-    NSStackView *row = [NSStackView stackViewWithViews:_settingsTabs];
-    row.spacing = 6;
-    row.alignment = NSLayoutAttributeCenterY;
-    [row.heightAnchor constraintEqualToConstant:22].active = YES;
+    [_addAppButton.heightAnchor constraintEqualToConstant:LoopSettingsRowHeight].active = YES;
+    _settingsHeader = [NSStackView stackViewWithViews:_settingsTabs];
+    [_settingsHeader addArrangedSubview:[NSView new]];
+    _settingsHeader.distribution = NSStackViewDistributionFill;
+    _settingsHeader.spacing = 4;
+    _settingsHeader.alignment = NSLayoutAttributeCenterY;
+    [_settingsHeader.heightAnchor constraintEqualToConstant:22].active = YES;
 
-    NSStackView *panel = [NSStackView stackViewWithViews:@[row, _generalPanel, _statsPanel, _appsHolder, _backgroundSettings]];
+    NSStackView *panel = [NSStackView stackViewWithViews:@[_settingsHeader, _generalPanel, _statsPanel, _appsHolder, _backgroundSettings]];
     panel.orientation = NSUserInterfaceLayoutOrientationVertical;
     panel.alignment = NSLayoutAttributeLeading;
-    panel.spacing = 6;
-    [row.widthAnchor constraintLessThanOrEqualToAnchor:panel.widthAnchor].active = YES;
+    panel.spacing = 4;
+    [_settingsHeader.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
     for (NSView *page in @[_generalPanel, _statsPanel, _appsHolder, _backgroundSettings]) {
         [page.widthAnchor constraintEqualToAnchor:panel.widthAnchor].active = YES;
     }
     return panel;
 }
 
-- (NSSwitch *)pillSwitch:(NSString *)name {
-    NSSwitch *control = [NSSwitch new];
-    control.controlSize = NSControlSizeMini;
+- (LoopToggle *)pillSwitch:(NSString *)name {
+    LoopToggle *control = [[LoopToggle alloc] initWithFrame:NSZeroRect];
     control.accessibilityLabel = name;
     control.target = self;
     control.action = @selector(pillChanged:);
     return control;
 }
 
-// One big number with a small name under it.
 - (NSStackView *)statTile:(NSString *)name identifier:(NSString *)identifier {
-    NSTextField *value = [NSTextField labelWithString:@"–"];
-    value.font = [NSFont monospacedDigitSystemFontOfSize:14 weight:NSFontWeightMedium];
-    value.textColor = NSColor.labelColor;
-    value.alignment = NSTextAlignmentCenter;
+    NSTextField *value = LoopLabel(@"–", LoopLabelSize, NSColor.labelColor);
+    value.font = [NSFont monospacedDigitSystemFontOfSize:LoopLabelSize weight:NSFontWeightMedium];
     self.statValues[identifier] = value;
-    NSTextField *caption = [NSTextField labelWithString:name];
-    caption.font = [NSFont systemFontOfSize:11];
-    caption.textColor = NSColor.secondaryLabelColor;
-    caption.alignment = NSTextAlignmentCenter;
+    NSTextField *caption = LoopLabel(name, LoopNoteSize, NSColor.secondaryLabelColor);
     NSStackView *tile = [NSStackView stackViewWithViews:@[value, caption]];
     tile.orientation = NSUserInterfaceLayoutOrientationVertical;
     tile.alignment = NSLayoutAttributeCenterX;
@@ -493,36 +513,19 @@ static NSString *FormatCompact(double seconds) {
     return tile;
 }
 
-// Four big numbers in one row, then a large chart of the last seven days.
 - (NSStackView *)buildStats {
-    NSStackView *tiles = [NSStackView stackViewWithViews:@[
-        [self statTile:@"Hôm nay" identifier:@"today"],
-        [self statTile:@"7 ngày" identifier:@"week"],
-        [self statTile:@"30 ngày" identifier:@"month"],
-        [self statTile:@"Tất cả" identifier:@"total"],
-    ]];
-    tiles.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    NSStackView *today = [self statTile:@"Hôm nay" identifier:@"today"];
+    _sessionsLine = LoopLabel(@"0 phiên hôm nay", LoopNoteSize, NSColor.tertiaryLabelColor);
+    [today addArrangedSubview:_sessionsLine];
+    NSStackView *tiles = [NSStackView stackViewWithViews:@[today, [self statTile:@"7 ngày" identifier:@"week"]]];
+    tiles.alignment = NSLayoutAttributeTop;
     tiles.distribution = NSStackViewDistributionFillEqually;
     tiles.spacing = 4;
 
-    _bars = [LoopBars new];
-    _bars.translatesAutoresizingMaskIntoConstraints = NO;
-    [_bars.heightAnchor constraintEqualToConstant:190].active = YES;
-
-    _sessionsLine = [NSTextField labelWithString:@""];
-    _sessionsLine.font = [NSFont systemFontOfSize:11];
-    _sessionsLine.textColor = NSColor.secondaryLabelColor;
-    _sessionsLine.alignment = NSTextAlignmentCenter;
-
-    NSStackView *panel = [NSStackView stackViewWithViews:@[tiles, _bars, _sessionsLine]];
-    panel.orientation = NSUserInterfaceLayoutOrientationVertical;
-    panel.alignment = NSLayoutAttributeLeading;
-    panel.spacing = 12;
-    [NSLayoutConstraint activateConstraints:@[
-        [tiles.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-        [_bars.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-        [_sessionsLine.widthAnchor constraintEqualToAnchor:panel.widthAnchor],
-    ]];
+    _bars = [[LoopBars alloc] initWithFrame:NSZeroRect];
+    [_bars.heightAnchor constraintEqualToConstant:98].active = YES;
+    NSStackView *panel = LoopPlainGroup(@[tiles, _bars]);
+    panel.spacing = 5;
     return panel;
 }
 
@@ -532,11 +535,13 @@ static NSString *FormatCompact(double seconds) {
     [document layoutSubtreeIfNeeded];
     CGFloat contentHeight = ceil(self.content.fittingSize.height) + VerticalPadding;
     CGFloat chrome = NSHeight(window.frame) - NSHeight(window.contentView.frame);
-    CGFloat fittedHeight = contentHeight + FooterGap + FooterHeight + VerticalPadding + chrome;
-    CGFloat height = MAX(fittedHeight, self.minimumPageHeight);
+    CGFloat footerHeight = self.settingsPanel.hidden ? FooterGap + FooterHeight : 0;
+    CGFloat fittedHeight = contentHeight + footerHeight + VerticalPadding + chrome;
     NSRect frame = window.frame;
     NSRect pill = NSIsEmptyRect(self.pillFrame) ? self.anchor : self.pillFrame;
-    NSScreen *screen = window.isVisible ? window.screen : nil;
+    BOOL placeAtAnchor = self.needsPlacement || !window.isVisible;
+    self.needsPlacement = NO;
+    NSScreen *screen = placeAtAnchor ? nil : window.screen;
     if (!screen) {
         NSPoint center = NSMakePoint(NSMidX(pill), NSMidY(pill));
         screen = NSScreen.screens.firstObject;
@@ -547,27 +552,19 @@ static NSString *FormatCompact(double seconds) {
         }
     }
     NSRect bounds = screen.visibleFrame;
-    CGFloat edge = self.abovePill ? NSMinY(frame) : NSMaxY(frame);
-    edge = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), edge));
-    CGFloat room = self.abovePill ? NSMaxY(bounds) - edge : edge - NSMinY(bounds);
-    // Keep the scrollable background page on the current side so its tabs stay under the pointer.
-    if (!window.isVisible || (room < height && self.backgroundSettings.hidden)) {
-        CGFloat top = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), NSMinY(pill) - PillGap));
+    CGFloat top = NSMaxY(frame);
+    if (placeAtAnchor) {
+        top = MIN(NSMaxY(bounds), MAX(NSMinY(bounds), NSMinY(pill) - PillGap));
         CGFloat bottom = MAX(NSMinY(bounds), MIN(NSMaxY(bounds), NSMaxY(pill) + PillGap));
         CGFloat below = top - NSMinY(bounds), above = NSMaxY(bounds) - bottom;
-        BOOL placeAbove = below < height && above > below;
-        CGFloat available = placeAbove ? above : below;
-        if (!window.isVisible || available > room) {
-            self.abovePill = placeAbove;
-            edge = placeAbove ? bottom : top;
-            room = available;
-        }
-        if (!window.isVisible) frame.origin.x = round(NSMidX(pill) - FocusWidth / 2);
+        if (below < fittedHeight && above > below) top = bottom + MIN(fittedHeight, above);
+        frame.origin.x = round(NSMidX(pill) - FocusWidth / 2);
     }
-    height = MIN(height, MAX(1, room));
+    top = MIN(NSMaxY(bounds), MAX(NSMinY(bounds) + 1, top));
+    CGFloat height = MIN(fittedHeight, top - NSMinY(bounds));
     self.scroll.hasVerticalScroller = height < fittedHeight;
     frame = NSMakeRect(MIN(MAX(NSMinX(frame), NSMinX(bounds)), NSMaxX(bounds) - FocusWidth),
-                       self.abovePill ? edge : edge - height, FocusWidth, height);
+                       top - height, FocusWidth, height);
     if (!NSEqualRects(frame, window.frame)) [window setFrame:frame display:YES];
     [document setFrameSize:NSMakeSize(FocusWidth, contentHeight)];
 }
@@ -582,7 +579,7 @@ static NSString *FormatCompact(double seconds) {
     icon.imageScaling = NSImageScaleProportionallyDown;
 
     NSTextField *label = [NSTextField labelWithString:name];
-    label.font = [NSFont systemFontOfSize:12];
+    label.font = [NSFont systemFontOfSize:LoopLabelSize];
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     label.toolTip = name;
     [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
@@ -597,7 +594,7 @@ static NSString *FormatCompact(double seconds) {
     chip.alignment = NSLayoutAttributeCenterY;
     LoopStyleInput(chip);
     [NSLayoutConstraint activateConstraints:@[
-        [chip.heightAnchor constraintEqualToConstant:24],
+        [chip.heightAnchor constraintEqualToConstant:LoopSettingsRowHeight],
         [icon.widthAnchor constraintEqualToConstant:14],
         [icon.heightAnchor constraintEqualToAnchor:icon.widthAnchor],
         [label.widthAnchor constraintEqualToConstant:MIN(ceil(label.intrinsicContentSize.width), 110)],
@@ -608,51 +605,27 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (void)rebuildApps:(NSArray<NSDictionary *> *)apps {
-    for (NSView *view in [self.appsHolder.arrangedSubviews copy]) {
-        [self.appsHolder removeArrangedSubview:view];
-        [view removeFromSuperview];
-    }
-    [self.addAppButton removeFromSuperview];
-    if (!apps.count) {
-        NSTextField *empty = [NSTextField labelWithString:@"Chưa chặn app nào"];
-        empty.font = [NSFont systemFontOfSize:12];
-        empty.textColor = NSColor.secondaryLabelColor;
-        [self.appsHolder addArrangedSubview:empty];
-    }
+    for (NSView *view in self.appsHolder.arrangedSubviews) [view removeFromSuperview];
+
     NSMutableArray<NSView *> *chips = [NSMutableArray array];
     for (NSDictionary *app in apps) [chips addObject:[self appChip:app]];
     self.addAppButton.enabled = apps.count < MaxBlockedApps;
     if (self.addAppButton.enabled) [chips addObject:self.addAppButton];
 
-    const CGFloat gap = 5, availableWidth = FocusWidth - 2 * HorizontalPadding;
-    NSStackView *row = nil;
-    CGFloat usedWidth = 0;
-    for (NSView *chip in chips) {
-        CGFloat width = chip == self.addAppButton ? 28 : ceil(chip.fittingSize.width);
-        if (!row || usedWidth + width > availableWidth) {
-            row = [NSStackView new];
-            row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-            row.alignment = NSLayoutAttributeCenterY;
-            row.spacing = gap;
-            [self.appsHolder addArrangedSubview:row];
-            usedWidth = 0;
-        }
-        [row addArrangedSubview:chip];
-        usedWidth += width + gap;
-    }
+    LoopWrapChips(self.appsHolder, chips, SettingsWidth);
 }
 
 #pragma mark State
 
 - (void)refreshBackgroundSettings:(NSDictionary *)state {
-    [self.backgroundSettings refresh:state[@"widgets"] rules:state[@"rules"] message:state[@"widgetMessage"]];
+    [self.backgroundSettings refresh:state];
     if (!self.backgroundSettings.hidden) [self fit];
 }
 
 - (void)showCaptureShortcut:(NSString *)shortcut {
     self.captureShortcut.stringValue = shortcut;
-    self.captureShortcut.hidden = !shortcut.length;
-    if (!self.generalPanel.hidden) [self fit];
+    self.captureInfo.hidden = !shortcut.length;
+    self.captureAction.hidden = shortcut.length != 0;
 }
 
 - (void)refresh:(NSDictionary *)state {
@@ -675,12 +648,10 @@ static NSString *FormatCompact(double seconds) {
         [self rebuildApps:apps];
     }
     NSDictionary *stats = state[@"stats"];
-    NSInteger today = [stats[@"sessionsToday"] integerValue], total = [stats[@"sessions"] integerValue];
+    NSInteger today = [stats[@"sessionsToday"] integerValue];
     self.statValues[@"today"].stringValue = FormatCompact([stats[@"today"] doubleValue]);
     self.statValues[@"week"].stringValue = FormatCompact([stats[@"week"] doubleValue]);
-    self.statValues[@"month"].stringValue = FormatCompact([stats[@"month"] doubleValue]);
-    self.statValues[@"total"].stringValue = FormatCompact([stats[@"total"] doubleValue]);
-    self.sessionsLine.stringValue = [NSString stringWithFormat:@"%ld phiên hôm nay · %ld phiên tất cả", (long)today, (long)total];
+    self.sessionsLine.stringValue = [NSString stringWithFormat:@"%ld phiên hôm nay", (long)today];
     self.bars.days = stats[@"days"] ?: @[];
     NSString *message = eventAdded ? nil : state[@"message"];
     self.message.stringValue = message ?: @"";
@@ -709,7 +680,11 @@ static NSString *FormatCompact(double seconds) {
     self.send(@{@"command": @"capture"});
 }
 
-- (void)pillChanged:(NSSwitch *)sender {
+- (void)restoreSounds { self.send(@{@"command": @"restore"}); }
+
+- (void)quitLoop { self.send(@{@"command": @"quit"}); }
+
+- (void)pillChanged:(LoopToggle *)sender {
     self.send(@{@"command": @"focusPill", @"task": @(self.pillTask.state == NSControlStateValueOn),
                 @"clock": @(self.pillClock.state == NSControlStateValueOn)});
 }
@@ -726,14 +701,18 @@ static NSString *FormatCompact(double seconds) {
 }
 
 - (void)toggleSettings {
-    // Keep the gear under the pointer when switching to a shorter page.
-    self.minimumPageHeight = NSHeight(self.window.frame);
     [self showTab:self.settingsPanel.hidden ? LoopFocusTabGeneral : LoopFocusTabTimer];
 }
 
 - (void)cancelOperation:(id)sender {
     if (self.settingsPanel.hidden) [self.window close];
     else [self toggleSettings];
+}
+
+- (void)showTab:(LoopFocusTab)tab atAnchor:(NSRect)anchor {
+    self.anchor = anchor;
+    self.needsPlacement = YES;
+    [self showTab:tab];
 }
 
 - (void)showTab:(LoopFocusTab)tab {
@@ -743,13 +722,25 @@ static NSString *FormatCompact(double seconds) {
     if (!timer && self.taskField.currentEditor) {
         [self.window makeFirstResponder:self.window.initialFirstResponder];
     }
-    self.workButton.hidden = !timer;
-    self.breakButton.hidden = !timer;
+    NSStackView *iconRow = timer ? self.footer : self.settingsHeader;
+    if (![iconRow.arrangedSubviews containsObject:self.musicButton]) {
+        [self.musicButton removeFromSuperview];
+        [self.settingsButton removeFromSuperview];
+        if (timer) [iconRow insertArrangedSubview:self.musicButton atIndex:0];
+        else [iconRow addArrangedSubview:self.musicButton];
+        [iconRow addArrangedSubview:self.settingsButton];
+    }
+    self.footer.hidden = !timer;
+    if (timer) {
+        self.scrollToBottom.active = NO;
+        self.scrollToFooter.active = YES;
+    } else {
+        self.scrollToFooter.active = NO;
+        self.scrollToBottom.active = YES;
+    }
     self.settingsButton.selected = !timer;
     for (NSButton *button in self.settingsTabs) {
-        NSColor *color = button.tag == tab ? NSColor.labelColor : NSColor.secondaryLabelColor;
-        button.attributedTitle = [[NSAttributedString alloc] initWithString:button.title
-            attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: color}];
+        LoopSetButtonTitle(button, LoopNoteSize, button.tag == tab ? NSColor.labelColor : NSColor.secondaryLabelColor);
     }
     self.timerPanel.hidden = !timer;
     self.settingsPanel.hidden = timer;

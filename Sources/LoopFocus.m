@@ -347,29 +347,20 @@ static NSString *WeekdayLabel(NSDate *date) {
 }
 
 - (NSDictionary *)statistics {
-    NSDictionary *history = [_defaults dictionaryForKey:HistoryKey];
     NSTimeInterval running = self.runningSeconds;
     NSCalendar *calendar = NSCalendar.currentCalendar;
+    NSDate *now = NSDate.date;
     NSMutableArray *days = [NSMutableArray array];
-    double week = 0, month = 0, total = 0;
-    NSInteger sessions = 0;
-    for (NSDictionary *day in history.allValues) {
-        if (![day isKindOfClass:NSDictionary.class]) continue;
-        total += [day[@"seconds"] doubleValue];
-        sessions += [day[@"sessions"] integerValue];
-    }
-    for (NSInteger back = 29; back >= 0; back--) {
-        NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:-back toDate:NSDate.date options:0];
+    double week = 0;
+    for (NSInteger back = 6; back >= 0; back--) {
+        NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:-back toDate:now options:0];
         double seconds = [[self day:DayKey(date)][@"seconds"] doubleValue] + (back == 0 ? running : 0);
-        month += seconds;
-        if (back < 7) {
-            week += seconds;
-            [days addObject:@{@"label": WeekdayLabel(date), @"seconds": @(seconds)}];
-        }
+        week += seconds;
+        [days addObject:@{@"label": WeekdayLabel(date), @"seconds": @(seconds)}];
     }
-    NSDictionary *today = [self day:DayKey(NSDate.date)];
-    return @{@"days": days, @"today": days.lastObject[@"seconds"], @"week": @(week), @"month": @(month),
-             @"total": @(total + running), @"sessions": @(sessions), @"sessionsToday": today[@"sessions"] ?: @0};
+    NSDictionary *today = [self day:DayKey(now)];
+    return @{@"days": days, @"today": days.lastObject[@"seconds"], @"week": @(week),
+             @"sessionsToday": today[@"sessions"] ?: @0};
 }
 
 #pragma mark Events

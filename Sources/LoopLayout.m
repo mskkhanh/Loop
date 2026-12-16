@@ -1,6 +1,53 @@
 #import "LoopLayout.h"
 
-static const CGFloat InputBackgroundWhite = 0.13;
+#import "LoopFocusFormat.h"
+
+const CGFloat LoopCornerRadius = 7, LoopBackgroundWhite = 0.10;
+const CGFloat LoopLabelSize = 12, LoopNoteSize = 11, LoopSettingsRowHeight = 24;
+
+@implementation LoopToggle
+
+- (instancetype)initWithFrame:(NSRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    [self setButtonType:NSButtonTypeSwitch];
+    self.focusRingType = NSFocusRingTypeNone;
+    self.title = @"";
+    self.bordered = NO;
+    [self.widthAnchor constraintEqualToConstant:26].active = YES;
+    [self.heightAnchor constraintEqualToConstant:15].active = YES;
+    return self;
+}
+
+- (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
+
+- (BOOL)becomeFirstResponder {
+    self.needsDisplay = YES;
+    return [super becomeFirstResponder];
+}
+
+- (BOOL)resignFirstResponder {
+    self.needsDisplay = YES;
+    return [super resignFirstResponder];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    BOOL on = self.state == NSControlStateValueOn;
+    NSColor *track = on ? LoopAccentColor() : [NSColor colorWithWhite:0.23 alpha:1];
+    BOOL focused = self.window.firstResponder == self && self.window.isKeyWindow;
+    CGFloat opacity = self.enabled ? 1 : 0.4;
+    [[track colorWithAlphaComponent:opacity] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:7.5 yRadius:7.5] fill];
+    if (focused) {
+        [[NSColor.whiteColor colorWithAlphaComponent:0.7] setStroke];
+        [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:7 yRadius:7] stroke];
+    }
+    [[NSColor.whiteColor colorWithAlphaComponent:opacity] setFill];
+    CGFloat x = on ? NSMaxX(self.bounds) - 13 : NSMinX(self.bounds) + 2;
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x, NSMidY(self.bounds) - 5.5, 11, 11)] fill];
+}
+
+@end
 
 @interface LoopTaskCell : NSTextFieldCell
 - (NSRect)textRect:(NSRect)rect;
@@ -130,17 +177,22 @@ static NSTextView *EditorInside(NSView *view) {
 - (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsMake(0, 0, 0, 0); }
 @end
 
-NSTextField *LoopHeading(NSString *name) {
-    NSTextField *label = [NSTextField labelWithString:name];
-    label.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
-    label.textColor = NSColor.secondaryLabelColor;
+NSTextField *LoopLabel(NSString *text, CGFloat size, NSColor *color) {
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.font = [NSFont systemFontOfSize:size];
+    label.textColor = color;
     return label;
+}
+
+void LoopSetButtonTitle(NSButton *button, CGFloat size, NSColor *color) {
+    button.attributedTitle = [[NSAttributedString alloc] initWithString:button.title
+        attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:size], NSForegroundColorAttributeName: color}];
 }
 
 void LoopStyleInput(NSView *view) {
     view.wantsLayer = YES;
-    view.layer.cornerRadius = 7;
-    view.layer.backgroundColor = [NSColor colorWithWhite:InputBackgroundWhite alpha:1].CGColor;
+    view.layer.cornerRadius = LoopCornerRadius;
+    view.layer.backgroundColor = [NSColor colorWithWhite:LoopBackgroundWhite alpha:1].CGColor;
     view.layer.borderWidth = 0.5;
     view.layer.borderColor = [NSColor colorWithWhite:1 alpha:0.08].CGColor;
 }
@@ -169,67 +221,45 @@ BOOL LoopPerformEditingKeyEquivalent(NSEvent *event, NSWindow *window) {
     }
 }
 
-NSBox *LoopGroup(NSArray<NSStackView *> *rows) {
-    NSBox *box = [NSBox new];
-    box.boxType = NSBoxCustom;
-    box.titlePosition = NSNoTitle;
-    box.borderWidth = 1;
-    box.borderColor = NSColor.separatorColor;
-    box.cornerRadius = 9;
-    box.fillColor = NSColor.controlBackgroundColor;
-    box.contentViewMargins = NSZeroSize;
-
-    NSStackView *stack = [NSStackView new];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [box.contentView addSubview:stack];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:box.contentView.leadingAnchor constant:10],
-        [stack.trailingAnchor constraintEqualToAnchor:box.contentView.trailingAnchor constant:-10],
-        [stack.topAnchor constraintEqualToAnchor:box.contentView.topAnchor constant:2],
-        [stack.bottomAnchor constraintEqualToAnchor:box.contentView.bottomAnchor constant:-2],
-    ]];
-    for (NSStackView *row in rows) {
-        if (stack.arrangedSubviews.count) {
-            NSBox *divider = [NSBox new];
-            divider.boxType = NSBoxSeparator;
-            [stack addArrangedSubview:divider];
-            [divider.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
-            [divider.heightAnchor constraintEqualToConstant:1].active = YES;
-        }
-        [stack addArrangedSubview:row];
-        [row.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
-    }
-    return box;
-}
-
-NSStackView *LoopPlainGroup(NSArray<NSStackView *> *rows) {
+NSStackView *LoopPlainGroup(NSArray<NSView *> *rows) {
     NSStackView *stack = [NSStackView stackViewWithViews:rows];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
     stack.spacing = 0;
-    for (NSStackView *row in rows) [row.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
+    for (NSView *row in rows) [row.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
     return stack;
 }
 
-NSStackView *LoopRow(NSString *name, NSView *control, NSTextField *status) {
-    NSTextField *label = [NSTextField labelWithString:name];
-    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    // A long name is cut instead of widening the window.
+NSStackView *LoopRow(NSString *name, NSView *control) {
+    NSTextField *label = LoopLabel(name, LoopLabelSize, NSColor.labelColor);
     label.lineBreakMode = NSLineBreakByTruncatingTail;
     [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
         forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *labels = [NSStackView stackViewWithViews:status ? @[label, status] : @[label]];
-    labels.orientation = NSUserInterfaceLayoutOrientationVertical;
-    labels.alignment = NSLayoutAttributeLeading;
-    labels.spacing = 2;
     NSView *spacer = [NSView new];
     [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow
         forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSStackView *row = [NSStackView stackViewWithViews:@[labels, spacer, control]];
+    NSStackView *row = [NSStackView stackViewWithViews:@[label, spacer, control]];
+    row.distribution = NSStackViewDistributionFill;
     row.alignment = NSLayoutAttributeCenterY;
-    [row.heightAnchor constraintGreaterThanOrEqualToConstant:34].active = YES;
+    row.spacing = 4;
+    [row.heightAnchor constraintEqualToConstant:LoopSettingsRowHeight].active = YES;
     return row;
+}
+
+void LoopWrapChips(NSStackView *group, NSArray<NSView *> *chips, CGFloat availableWidth) {
+    const CGFloat gap = 5;
+    NSStackView *row = nil;
+    CGFloat usedWidth = 0;
+    for (NSView *chip in chips) {
+        CGFloat width = ceil(chip.fittingSize.width);
+        if (!row || usedWidth + width > availableWidth) {
+            row = [NSStackView new];
+            row.alignment = NSLayoutAttributeCenterY;
+            row.spacing = gap;
+            [group addArrangedSubview:row];
+            usedWidth = 0;
+        }
+        [row addArrangedSubview:chip];
+        usedWidth += width + gap;
+    }
 }

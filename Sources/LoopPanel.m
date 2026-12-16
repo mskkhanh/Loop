@@ -1,25 +1,23 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import "LoopPlayback.h"
 #import "LoopCaptureStatus.h"
 #import "LoopChannel.h"
 #import "LoopFocusWindow.h"
 
-static const CGFloat PanelWidth = 318;
-static const CGFloat RowHeight = 32;
-static const CGFloat HeaderHeight = 44;
+static const CGFloat PanelWidth = 318, MinPanelWidth = 148, MusicGap = 4;
+static const CGFloat RowHeight = 32, PanelPadding = 4, MessageHeight = 28;
 static NSPasteboardType const TrackDragType = @"com.mskkhanh.Loop.playlist-track";
 
-static NSImage *Icon(NSString *name) {
+static NSImage *Icon(NSString *name, CGFloat size) {
     NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
     NSImageSymbolConfiguration *configuration =
-        [NSImageSymbolConfiguration configurationWithPointSize:13 weight:NSFontWeightMedium];
+        [NSImageSymbolConfiguration configurationWithPointSize:size weight:NSFontWeightMedium];
     return [image imageWithSymbolConfiguration:configuration];
 }
 
 static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL action) {
-    NSButton *button = [NSButton buttonWithImage:Icon(symbol) target:target action:action];
+    NSButton *button = [NSButton buttonWithImage:Icon(symbol, 13) target:target action:action];
     button.bezelStyle = NSBezelStyleAccessoryBarAction;
     button.controlSize = NSControlSizeSmall;
     button.contentTintColor = NSColor.labelColor;
@@ -31,26 +29,9 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     return button;
 }
 
-static NSString *ModeTitle(LoopRepeatMode mode) {
-    switch (mode) {
-        case LoopRepeatOff: return @"Phát một lượt";
-        case LoopRepeatList: return @"Lặp danh sách";
-        case LoopRepeatTrack: return @"Lặp từng bài";
-    }
-    return @"Phát một lượt";
-}
-
-static NSString *ModeSymbol(LoopRepeatMode mode) {
-    switch (mode) {
-        case LoopRepeatOff: return @"arrow.right";
-        case LoopRepeatList: return @"repeat";
-        case LoopRepeatTrack: return @"repeat.1";
-    }
-    return @"arrow.right";
-}
-
 @interface TrackTable : NSTableView
 @property (nonatomic, copy) void (^removeSelection)(NSInteger);
+@property (nonatomic, copy) void (^activateSelection)(NSInteger);
 @end
 
 @implementation TrackTable
@@ -60,7 +41,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         return;
     }
     if (self.selectedRow >= 0 && (event.keyCode == 36 || event.keyCode == 49 || event.keyCode == 76)) {
-        [NSApp sendAction:self.action to:self.target from:self];
+        self.activateSelection(self.selectedRow);
         return;
     }
     [super keyDown:event];
@@ -169,18 +150,13 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 @interface LoopPanel : NSViewController <NSTableViewDataSource, NSTableViewDelegate>
 @property (nonatomic, copy) NSDictionary *state;
 @property (nonatomic, copy) void (^send)(NSDictionary *);
-@property (nonatomic, copy) void (^resize)(NSSize);
+@property (nonatomic, copy) void (^resize)(CGFloat);
 @property (nonatomic, copy) void (^showPicker)(void);
-@property (nonatomic, copy) void (^showFocus)(void);
 @property (nonatomic, strong) TrackTable *table;
 @property (nonatomic, strong) NSScrollView *scroll;
-@property (nonatomic, strong) NSTextField *emptyLabel;
 @property (nonatomic, strong) NSTextField *messageLabel;
 @property (nonatomic, strong) NSLayoutConstraint *messageHeight;
-@property (nonatomic, strong) NSButton *playButton;
-@property (nonatomic, strong) NSButton *modeButton;
 @property (nonatomic, copy) NSArray<NSDictionary *> *tracks;
-@property (nonatomic, strong, nullable) NSMenu *trackingMenu;
 @property (nonatomic, readonly) BOOL draggingTrack;
 - (void)refresh;
 @end
@@ -191,43 +167,29 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.view = [[LoopSurface alloc] initWithFrame:NSMakeRect(0, 0, PanelWidth, 220)];
     self.view.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     self.view.wantsLayer = YES;
-    self.playButton = IconButton(@"play.fill", @"Phát", self, @selector(togglePlayback));
-
-    self.modeButton = IconButton(@"repeat", @"Chế độ phát", self, @selector(chooseMode:));
-    self.modeButton.title = @"";
-    self.modeButton.imagePosition = NSImageOnly;
-    self.modeButton.toolTip = nil;
-    self.modeButton.contentTintColor = NSColor.whiteColor;
-
-    NSView *spacer = [NSView new];
-    [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow
-                     forOrientation:NSLayoutConstraintOrientationHorizontal];
-    NSButton *addButton = IconButton(@"plus", @"Thêm một tệp nhạc", self, @selector(addTrack));
-    NSButton *moreButton = IconButton(@"ellipsis", @"Tùy chọn Loop", self, @selector(showOptions:));
-
-    NSStackView *header = [NSStackView stackViewWithViews:@[
-        self.playButton, self.modeButton, spacer, addButton, moreButton,
-    ]];
-    header.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    header.alignment = NSLayoutAttributeCenterY;
-    header.spacing = 3;
-    header.translatesAutoresizingMaskIntoConstraints = NO;
-
-    NSBox *divider = [NSBox new];
-    divider.boxType = NSBoxSeparator;
-    divider.translatesAutoresizingMaskIntoConstraints = NO;
+    NSButton *addRow = [NSButton buttonWithTitle:@"Thêm nhạc" image:Icon(@"plus", 10)
+        target:self action:@selector(addTrack)];
+    addRow.imagePosition = NSImageLeft;
+    addRow.bordered = NO;
+    addRow.contentTintColor = NSColor.secondaryLabelColor;
+    addRow.attributedTitle = [[NSAttributedString alloc] initWithString:addRow.title
+        attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13],
+                     NSForegroundColorAttributeName: NSColor.secondaryLabelColor}];
+    addRow.alignment = NSTextAlignmentLeft;
+    addRow.translatesAutoresizingMaskIntoConstraints = NO;
 
     self.table = [[TrackTable alloc] initWithFrame:NSMakeRect(0, 0, PanelWidth, RowHeight)];
     self.table.headerView = nil;
     self.table.backgroundColor = NSColor.clearColor;
     self.table.rowHeight = RowHeight;
     self.table.intercellSpacing = NSZeroSize;
+    self.table.allowsEmptySelection = YES;
     self.table.style = NSTableViewStylePlain;
     self.table.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
     self.table.dataSource = self;
     self.table.delegate = self;
     self.table.target = self;
-    self.table.action = @selector(activateTableRow:);
+    self.table.action = self.table.doubleAction = @selector(activateTableRow:);
     self.table.accessibilityLabel = @"Danh sách phát";
     [self.table registerForDraggedTypes:@[TrackDragType]];
     [self.table setDraggingSourceOperationMask:NSDragOperationMove forLocal:YES];
@@ -244,16 +206,16 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     column.minWidth = 140;
     [self.table addTableColumn:column];
 
+    self.table.activateSelection = ^(NSInteger row) { [weakSelf activateRow:row]; };
+    self.table.nextKeyView = addRow;
+    addRow.nextKeyView = self.table;
+
     self.scroll = [NSScrollView new];
     self.scroll.drawsBackground = NO;
     self.scroll.hasVerticalScroller = YES;
     self.scroll.autohidesScrollers = YES;
     self.scroll.documentView = self.table;
     self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
-
-    self.emptyLabel = [NSTextField labelWithString:@"Chưa có bài nào"];
-    self.emptyLabel.textColor = NSColor.secondaryLabelColor;
-    self.emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
 
     self.messageLabel = [NSTextField wrappingLabelWithString:@""];
     self.messageLabel.maximumNumberOfLines = 2;
@@ -262,30 +224,20 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     self.messageLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.messageHeight = [self.messageLabel.heightAnchor constraintEqualToConstant:0];
 
-    for (NSView *view in @[header, divider, self.scroll, self.emptyLabel, self.messageLabel]) {
-        [self.view addSubview:view];
-    }
-
+    for (NSView *view in @[self.scroll, self.messageLabel, addRow]) [self.view addSubview:view];
     [NSLayoutConstraint activateConstraints:@[
-        [header.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:10],
-        [header.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
-        [header.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:4],
-        [header.heightAnchor constraintEqualToConstant:36],
-        [self.modeButton.heightAnchor constraintEqualToConstant:28],
-        [divider.topAnchor constraintEqualToAnchor:header.bottomAnchor],
-        [divider.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
-        [divider.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-12],
-        [divider.heightAnchor constraintEqualToConstant:1],
-        [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:HeaderHeight],
+        [self.scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:PanelPadding],
         [self.scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.scroll.bottomAnchor constraintEqualToAnchor:self.messageLabel.topAnchor constant:-3],
-        [self.emptyLabel.centerXAnchor constraintEqualToAnchor:self.scroll.centerXAnchor],
-        [self.emptyLabel.centerYAnchor constraintEqualToAnchor:self.scroll.centerYAnchor],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:self.messageLabel.topAnchor],
         [self.messageLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14],
         [self.messageLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-14],
-        [self.messageLabel.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-4],
+        [self.messageLabel.bottomAnchor constraintEqualToAnchor:addRow.topAnchor],
         self.messageHeight,
+        [addRow.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:12],
+        [addRow.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
+        [addRow.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-PanelPadding],
+        [addRow.heightAnchor constraintEqualToConstant:RowHeight],
     ]];
     [self refresh];
 }
@@ -294,26 +246,15 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     if (!self.isViewLoaded || self.draggingTrack) return;
     NSUInteger previousCount = self.tracks.count;
     self.tracks = self.state[@"tracks"] ?: @[];
-    self.table.allowsEmptySelection = YES;
     [self.table reloadData];
-    self.emptyLabel.hidden = self.tracks.count != 0;
     self.scroll.hidden = self.tracks.count == 0;
-    self.playButton.enabled = self.tracks.count != 0;
-    self.playButton.image = Icon([self.state[@"playing"] boolValue] ? @"pause.fill" : @"play.fill");
-    self.playButton.accessibilityLabel = [self.state[@"playing"] boolValue] ? @"Tạm dừng" : @"Phát";
-    self.playButton.toolTip = @"Phát / Tạm dừng (⌥⌘1)";
-
-    LoopRepeatMode mode = [self.state[@"mode"] integerValue];
-    self.modeButton.image = Icon(ModeSymbol(mode));
-    self.modeButton.accessibilityLabel = [@"Chế độ phát, " stringByAppendingString:ModeTitle(mode)];
 
     NSString *message = self.state[@"message"];
     if (!message.length) message = nil;
     self.messageLabel.stringValue = message ?: @"";
     self.messageLabel.hidden = message == nil;
-    self.messageHeight.constant = message ? 28 : 0;
-    CGFloat rowsHeight = self.tracks.count ? self.tracks.count * RowHeight : 50;
-    if (self.resize) self.resize(NSMakeSize(PanelWidth, HeaderHeight + rowsHeight + self.messageHeight.constant + 7));
+    self.messageHeight.constant = message ? MessageHeight : 0;
+    if (self.resize) self.resize((self.tracks.count + 1) * RowHeight + self.messageHeight.constant + 2 * PanelPadding);
     if (previousCount > 0 && self.tracks.count > previousCount) {
         [self.view layoutSubtreeIfNeeded];
         [self.table scrollRowToVisible:(NSInteger)self.tracks.count - 1];
@@ -387,12 +328,11 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     NSDictionary *track = self.tracks[row];
     BOOL current = [track[@"id"] isEqual:self.state[@"current"]];
     BOOL playing = current && [self.state[@"playing"] boolValue];
-    NSString *symbol = [self.state[@"mode"] integerValue] == LoopRepeatOff ? @"play.fill" : ModeSymbol([self.state[@"mode"] integerValue]);
     cell.trackID = track[@"id"];
     cell.textField.stringValue = track[@"title"];
     cell.textField.toolTip = track[@"title"];
     cell.textField.font = [NSFont systemFontOfSize:13 weight:current ? NSFontWeightSemibold : NSFontWeightRegular];
-    cell.indicator.image = current ? Icon(playing ? symbol : @"pause.fill") : nil;
+    cell.indicator.image = current ? Icon(playing ? @"play.fill" : @"pause.fill", 13) : nil;
     cell.indicator.contentTintColor = playing ? NSColor.whiteColor : NSColor.secondaryLabelColor;
     cell.indicator.accessibilityLabel = current ? (playing ? @"Đang phát" : @"Đang tạm dừng") : nil;
     cell.removeButton.accessibilityLabel = [@"Xóa " stringByAppendingString:track[@"title"]];
@@ -401,7 +341,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)activateTableRow:(NSTableView *)table {
-    NSInteger row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow;
+    [self activateRow:table.clickedRow];
+}
+
+- (void)activateRow:(NSInteger)row {
     if (row >= 0 && row < (NSInteger)self.tracks.count) {
         [self sendCommand:@{@"command": @"play", @"id": self.tracks[row][@"id"]}];
     }
@@ -412,64 +355,8 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     if (cell.trackID) [self sendCommand:@{@"command": @"remove", @"id": cell.trackID}];
 }
 
-- (void)togglePlayback {
-    [self sendCommand:@{@"command": @"toggle"}];
-}
-
-- (void)chooseMode:(NSButton *)sender {
-    NSMenu *menu = [NSMenu new];
-    for (LoopRepeatMode mode = LoopRepeatOff; mode <= LoopRepeatTrack; mode++) {
-        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:ModeTitle(mode)
-                                                     action:@selector(setMode:) keyEquivalent:@""];
-        item.target = self;
-        item.tag = mode;
-        item.state = [self.state[@"mode"] integerValue] == mode ? NSControlStateValueOn : NSControlStateValueOff;
-        item.image = Icon(ModeSymbol(mode));
-        [menu addItem:item];
-    }
-    [self showMenu:menu fromButton:sender];
-}
-
-- (void)setMode:(NSMenuItem *)sender {
-    [self sendCommand:@{@"command": @"mode", @"mode": @(sender.tag)}];
-}
-
-- (void)showOptions:(NSButton *)sender {
-    NSMenu *menu = [NSMenu new];
-    NSMenuItem *focus = [menu addItemWithTitle:@"Pomodoro…"
-                                        action:@selector(openFocus) keyEquivalent:@""];
-    focus.image = Icon(@"timer");
-    focus.target = self;
-    [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *restore = [menu addItemWithTitle:@"Khôi phục âm nền có sẵn"
-                                         action:@selector(restoreSounds) keyEquivalent:@""];
-    restore.target = self;
-    [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem *quit = [menu addItemWithTitle:@"Thoát Loop" action:@selector(quit) keyEquivalent:@"q"];
-    quit.target = self;
-    [self showMenu:menu fromButton:sender];
-}
-
-- (void)showMenu:(NSMenu *)menu fromButton:(NSButton *)button {
-    self.trackingMenu = menu;
-    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:button];
-    self.trackingMenu = nil;
-}
-
-- (void)openFocus {
-    if (self.showFocus) self.showFocus();
-}
-
-- (void)restoreSounds {
-    [self sendCommand:@{@"command": @"restore"}];
-}
-
 - (void)addTrack {
     if (self.showPicker) self.showPicker();
-}
-
-- (void)quit {
-    [self sendCommand:@{@"command": @"quit"}];
 }
 
 - (void)sendCommand:(NSDictionary *)command {
@@ -486,25 +373,24 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (void)cancelOperation:(id)sender {
     if (self.dismiss) self.dismiss();
-    else [NSApp terminate:nil];
 }
 
 - (void)sendEvent:(NSEvent *)event {
-    if (self.dismiss && event.type == NSEventTypeKeyDown && event.keyCode == 53) [self cancelOperation:nil];
+    if (event.type == NSEventTypeKeyDown && event.keyCode == 53) [self cancelOperation:nil];
     else [super sendEvent:event];
 }
 @end
 
 @interface LoopPanelApp : NSObject <NSApplicationDelegate>
 @property (nonatomic) NSRect anchor;
-@property (nonatomic) BOOL focusMode;
 @property (nonatomic, strong) LoopWindow *window;
+@property (nonatomic) CGFloat musicHeight;
 @property (nonatomic, strong) LoopPanel *controller;
 @property (nonatomic, strong) LoopChannel *channel;
 @property (nonatomic, strong, nullable) LoopFocusWindow *focusWindow;
 @property (nonatomic, strong, nullable) NSOpenPanel *picker;
 @property (nonatomic, strong, nullable) id globalClickMonitor;
-@property (nonatomic, strong, nullable) id localClickMonitor;
+@property (nonatomic, strong, nullable) id localInputMonitor;
 @property (nonatomic, strong, nullable) NSTimer *pointerTimer;
 @property (nonatomic) BOOL pointerWasInside;
 @property (nonatomic, strong) NSNumber *focusPresentation;
@@ -525,10 +411,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         }
         if (state[@"tracks"]) {
             app.controller.state = state;
-            if (!app.focusMode && !app.window.contentViewController) {
-                [app showMusic];
-                [app watchPointer];
-            } else [app.controller refresh];
+            [app.controller refresh];
         }
         if (state[@"widgets"] || state[@"rules"] || state[@"widgetMessage"]) {
             [app.focusWindow refreshBackgroundSettings:state];
@@ -539,25 +422,23 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
         if (state[@"show"]) [app showFocusWindow:state];
         else if ([state[@"hide"] boolValue]) [app.focusWindow.window close];
     }];
-    if (self.focusMode) {
-        self.focusWindow = [[LoopFocusWindow alloc] initWithAnchor:self.anchor send:^(NSDictionary *request) {
-            [weakSelf.channel send:request];
-        } close:^{
-            [weakSelf hideFocusWindow];
-        }];
-        self.focusWindow.window.level = NSFloatingWindowLevel;
-        self.focusWindow.toggleMusic = ^{
-            LoopPanelApp *app = weakSelf;
-            if (app.window.isVisible || app.picker) [app dismissMusic];
-            else [app showMusic];
-        };
-    }
+    self.focusWindow = [[LoopFocusWindow alloc] initWithAnchor:self.anchor send:^(NSDictionary *request) {
+        [weakSelf.channel send:request];
+    } close:^{
+        [weakSelf hideFocusWindow];
+    }];
+    self.focusWindow.window.level = NSFloatingWindowLevel;
+    self.focusWindow.toggleMusic = ^{
+        LoopPanelApp *app = weakSelf;
+        if (app.window.isVisible || app.picker) [app dismissMusic];
+        else [app showMusic];
+    };
 
     self.window = [[LoopWindow alloc] initWithContentRect:NSMakeRect(0, 0, PanelWidth, 220)
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     self.window.title = @"Loop";
-    self.window.level = NSPopUpMenuWindowLevel;
+    self.window.level = self.focusWindow.window.level;
     // The panel is solid black. Clear the window only beyond the rounded corners.
     self.window.opaque = NO;
     self.window.backgroundColor = NSColor.clearColor;
@@ -568,18 +449,19 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
                                      NSWindowCollectionBehaviorFullScreenAuxiliary;
 
     self.controller = [LoopPanel new];
-    self.controller.resize = ^(NSSize size) { [weakSelf placeWindow:size]; };
+    self.controller.resize = ^(CGFloat height) {
+        LoopPanelApp *app = weakSelf;
+        app.musicHeight = height;
+        if (app.window.isVisible) [app placeMusic];
+    };
     self.controller.send = ^(NSDictionary *request) { [weakSelf.channel send:request]; };
     self.controller.showPicker = ^{ [weakSelf chooseFile]; };
-    self.controller.showFocus = ^{
-        LoopPanelApp *app = weakSelf;
-        if (app.focusMode) [app dismissMusic];
-        else {
-            [app.window orderOut:nil];
-            [app.channel send:@{@"command": @"focusShow"}];
-        }
-    };
-    if (self.focusMode) self.window.dismiss = ^{ [weakSelf dismissMusic]; };
+    self.window.dismiss = ^{ [weakSelf dismissMusic]; };
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification, NSWindowDidChangeScreenNotification]) {
+        [center addObserver:self selector:@selector(focusFrameChanged:) name:name object:self.focusWindow.window];
+    }
+    [center addObserver:self selector:@selector(focusFrameChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
     [self.channel send:@{@"ready": @YES}];
 }
 
@@ -587,14 +469,12 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     if (!self.window.contentViewController) {
         self.window.contentViewController = self.controller;
         self.window.initialFirstResponder = self.controller.table;
-        [self monitorOutsideClicks];
     }
     [self.controller refresh];
     [self presentWindow];
 }
 
 - (void)dismissMusic {
-    [self.controller.trackingMenu cancelTracking];
     NSOpenPanel *picker = self.picker;
     self.picker = nil;
     [picker cancel:nil];
@@ -606,112 +486,114 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)presentWindow {
+    [self placeMusic];
     [self.window orderFrontRegardless];
     [self.window makeKeyWindow];
-    NSPoint point = NSEvent.mouseLocation;
-    self.pointerWasInside = NSPointInRect(point, self.window.frame) || [self.focusWindow containsPointer:point];
+    self.pointerWasInside = [self containsPointer:NSEvent.mouseLocation];
 }
 
 - (BOOL)musicIsBusy {
-    return self.picker || self.controller.trackingMenu || self.controller.draggingTrack;
+    return self.picker || self.controller.draggingTrack;
 }
 
-- (void)watchPointer {
-    __weak LoopPanelApp *weakSelf = self;
-    // Start closing on mouse exit only after the pointer has actually reached the panel.
-    // This leaves enough room to move from the menu bar icon to the list.
-    self.pointerTimer = [NSTimer scheduledTimerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *timer) {
-        LoopPanelApp *app = weakSelf;
-        if (app.focusMode) {
-            [app checkFocusPointer];
-            return;
-        }
-        if ([app musicIsBusy] || !app.window.isVisible) return;
-
-        if (NSPointInRect(NSEvent.mouseLocation, app.window.frame)) {
-            app.pointerWasInside = YES;
-        } else if (app.pointerWasInside && !LoopScreenshotInProgress()) {
-            [NSApp terminate:nil];
-        }
-    }];
-    self.pointerTimer.tolerance = 0.01;
+- (BOOL)containsPointer:(NSPoint)point {
+    if ([self.focusWindow containsPointer:point]) return YES;
+    if (!self.window.isVisible) return NO;
+    NSRect music = self.window.frame, focus = self.focusWindow.window.frame;
+    if (NSPointInRect(point, music)) return YES;
+    CGFloat left = MIN(NSMaxX(music), NSMaxX(focus)), right = MAX(NSMinX(music), NSMinX(focus));
+    CGFloat bottom = MAX(NSMinY(music), NSMinY(focus)), top = MIN(NSMaxY(music), NSMaxY(focus));
+    return right > left && top > bottom && NSPointInRect(point, NSMakeRect(left, bottom, right - left, top - bottom));
 }
 
 - (void)checkFocusPointer {
     LoopFocusWindow *focus = self.focusWindow;
     if (!focus.window.isVisible || [self musicIsBusy]) return;
     NSPoint point = NSEvent.mouseLocation;
-    if ([focus containsPointer:point] || (self.window.isVisible && NSPointInRect(point, self.window.frame))) {
+    if ([self containsPointer:point]) {
         self.pointerWasInside = YES;
     } else if (self.pointerWasInside && ![focus preventsPointerCloseAtPoint:point] && !LoopScreenshotInProgress()) {
         [focus.window close];
     }
 }
 
-- (void)placeWindow:(NSSize)size {
-    NSRect anchor = self.focusMode ? self.focusWindow.musicAnchor : self.anchor;
-    NSScreen *screen = NSScreen.mainScreen;
-    for (NSScreen *candidate in NSScreen.screens) {
-        BOOL matches = self.focusMode ? NSPointInRect(NSMakePoint(NSMidX(anchor), NSMidY(anchor)), candidate.frame) :
-            NSIntersectsRect(candidate.frame, anchor);
-        if (matches) {
-            screen = candidate;
-            break;
-        }
-    }
+- (void)placeMusic {
+    NSWindow *focus = self.focusWindow.window;
+    NSScreen *screen = focus.screen ?: NSScreen.mainScreen;
+    if (!screen) return;
     NSRect bounds = screen.visibleFrame;
-    CGFloat x = MIN(NSMaxX(bounds) - size.width - 4, MAX(NSMinX(bounds) + 4, NSMidX(anchor) - size.width / 2));
-    CGFloat bottom = NSMinY(bounds) + 4;
-    CGFloat top = MIN(NSMaxY(bounds), NSMinY(anchor) - 3);
-    if (self.focusMode) {
-        CGFloat above = MAX(bottom, NSMaxY(anchor) + 3);
-        CGFloat roomAbove = NSMaxY(bounds) - 4 - above;
-        if (top - bottom < size.height && roomAbove > top - bottom) {
-            [self.window setFrame:NSMakeRect(x, above, size.width, MIN(size.height, roomAbove)) display:YES];
-            return;
-        }
-    } else if (top - bottom < HeaderHeight + RowHeight + 7) top = NSMaxY(bounds);
-    size.height = MIN(size.height, top - bottom);
-    [self.window setFrame:NSMakeRect(x, top - size.height, size.width, size.height) display:YES];
+    NSRect anchor = focus.frame;
+    CGFloat left = NSMinX(anchor) - MusicGap, right = NSMaxX(anchor) + MusicGap;
+    BOOL showLeft = left - NSMinX(bounds) >= PanelWidth;
+    CGFloat room = showLeft ? left - NSMinX(bounds) : NSMaxX(bounds) - right;
+    CGFloat width = MIN(NSWidth(bounds), MIN(PanelWidth, MAX(MinPanelWidth, room)));
+    CGFloat x = showLeft ? left - width : MIN(right, NSMaxX(bounds) - width);
+    CGFloat bottom = NSMinY(bounds);
+    CGFloat minimumHeight = MIN(self.musicHeight, 2 * (RowHeight + PanelPadding) + self.controller.messageHeight.constant);
+    CGFloat top = MIN(NSMaxY(bounds), MAX(NSMaxY(anchor), bottom + minimumHeight));
+    CGFloat height = MIN(self.musicHeight, top - bottom);
+    NSRect frame = NSMakeRect(MAX(NSMinX(bounds), x), top - height, width, height);
+    if (!NSEqualRects(frame, self.window.frame)) [self.window setFrame:frame display:YES];
 }
 
-- (void)monitorOutsideClicks {
+- (void)focusFrameChanged:(NSNotification *)notification {
+    if (self.window.isVisible) [self placeMusic];
+    // Resizing a page can leave the pointer below the window without a mouse move.
+    if ([notification.name isEqual:NSWindowDidResizeNotification] && ![self containsPointer:NSEvent.mouseLocation]) {
+        self.pointerWasInside = NO;
+    }
+}
+
+- (void)monitorInput {
     __weak LoopPanelApp *weakSelf = self;
     NSEventMask clicks = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
     self.globalClickMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:clicks handler:^(NSEvent *event) {
         [weakSelf outsideClick:event];
     }];
-    if (self.focusMode) {
-        self.localClickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:clicks handler:^NSEvent *(NSEvent *event) {
-            [weakSelf outsideClick:event];
-            return event;
-        }];
-    }
+    self.localInputMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:clicks | NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        LoopPanelApp *app = weakSelf;
+        if (event.type != NSEventTypeKeyDown) {
+            [app outsideClick:event];
+        } else if (event.window.isKeyWindow && (event.window == app.focusWindow.window || event.window == app.window)) {
+            NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
+                NSEventModifierFlagOption | NSEventModifierFlagControl);
+            if (modifiers == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"q"]) {
+                [app.channel send:@{@"command": @"quit"}];
+                return nil;
+            }
+        }
+        return event;
+    }];
 }
 
 - (void)outsideClick:(NSEvent *)event {
     if (!self.window.isVisible || [self musicIsBusy]) return;
     NSPoint point = event.locationInWindow;
     if (event.window) point = [event.window convertPointToScreen:point];
-    NSRect anchor = self.focusMode ? self.focusWindow.musicAnchor : self.anchor;
-    if (NSPointInRect(point, self.window.frame) || NSPointInRect(point, anchor) || LoopScreenshotInProgress()) return;
-    if (self.focusMode) [self dismissMusic];
-    else [NSApp terminate:nil];
+    if (![self containsPointer:point] && !LoopScreenshotInProgress()) [self dismissMusic];
 }
 
 - (void)showFocusWindow:(NSDictionary *)state {
     self.focusPresentation = state[@"presentation"];
-    [self.focusWindow showTab:[state[@"show"] integerValue]];
     NSWindow *window = self.focusWindow.window;
-    if (window.isVisible) return;
+    BOOL wasVisible = window.isVisible;
+    [self.focusWindow showTab:[state[@"show"] integerValue] atAnchor:NSRectFromString(state[@"anchor"])];
     // This helper starts in the background, so macOS may refuse to bring it forward. Without this the window
     // opens behind the app in front.
-    [NSApp activateIgnoringOtherApps:YES];
+    if (!NSApp.isActive) [NSApp activateIgnoringOtherApps:YES];
     [window orderFrontRegardless];
-    [window makeFirstResponder:window.initialFirstResponder];
+    if (!wasVisible) [window makeFirstResponder:window.initialFirstResponder];
     [window makeKeyWindow];
-    self.pointerWasInside = [state[@"pointerWasInside"] boolValue] || [self.focusWindow containsPointer:NSEvent.mouseLocation];
-    [self watchPointer];
+    if ([state[@"music"] boolValue]) [self showMusic];
+    self.pointerWasInside = [state[@"pointerWasInside"] boolValue] || [self containsPointer:NSEvent.mouseLocation];
+    if (!self.localInputMonitor) [self monitorInput];
+    if (!self.pointerTimer) {
+        __weak LoopPanelApp *weakSelf = self;
+        self.pointerTimer = [NSTimer scheduledTimerWithTimeInterval:0.08 repeats:YES block:^(NSTimer *timer) {
+            [weakSelf checkFocusPointer];
+        }];
+        self.pointerTimer.tolerance = 0.01;
+    }
 }
 
 - (void)hideFocusWindow {
@@ -735,7 +617,7 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     picker.canChooseFiles = YES;
     picker.allowsMultipleSelection = NO;
     picker.showsTagField = NO;
-    if (self.focusMode) picker.level = NSModalPanelWindowLevel;
+    picker.level = NSModalPanelWindowLevel;
     self.picker = picker;
 
     [self.window orderOut:nil];
@@ -757,9 +639,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [self.pointerTimer invalidate];
     if (self.globalClickMonitor) [NSEvent removeMonitor:self.globalClickMonitor];
-    if (self.localClickMonitor) [NSEvent removeMonitor:self.localClickMonitor];
+    if (self.localInputMonitor) [NSEvent removeMonitor:self.localInputMonitor];
     [self.channel close];
 }
 
@@ -767,12 +650,11 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc < 2 || argc > 3) return 1;
+        if (argc != 2) return 1;
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         __attribute__((objc_precise_lifetime)) LoopPanelApp *delegate = [LoopPanelApp new];
         delegate.anchor = NSRectFromString(@(argv[1]));
-        delegate.focusMode = argc == 3 && strcmp(argv[2], "--focus") == 0;
         app.delegate = delegate;
         [app run];
     }
