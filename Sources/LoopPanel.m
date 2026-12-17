@@ -6,6 +6,7 @@
 #import "LoopFocusWindow.h"
 
 static const CGFloat PanelWidth = 318, MusicGap = 4;
+static const NSTimeInterval MusicHoverDelay = 0.08, MusicLeaveDelay = 0.15;
 static const CGFloat RowHeight = 32, PanelPadding = 4, MessageHeight = 28;
 static NSPasteboardType const TrackDragType = @"com.mskkhanh.Loop.playlist-track";
 
@@ -393,6 +394,11 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
 @property (nonatomic, strong, nullable) id localInputMonitor;
 @property (nonatomic, strong, nullable) NSTimer *pointerTimer;
 @property (nonatomic) BOOL pointerWasInside;
+// The list opened by resting the pointer on the music button closes again when the pointer leaves;
+// a click on the button keeps it ("pinned").
+@property (nonatomic) BOOL musicPinned;
+@property (nonatomic) BOOL musicHoverArmed;
+@property (nonatomic, strong, nullable) NSDate *musicHoverSince, *musicLeftAt;
 @property (nonatomic, strong) NSNumber *focusPresentation;
 @end
 
@@ -430,8 +436,13 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     self.focusWindow.window.level = NSFloatingWindowLevel;
     self.focusWindow.toggleMusic = ^{
         LoopPanelApp *app = weakSelf;
-        if (app.window.isVisible || app.picker) [app dismissMusic];
-        else [app showMusic];
+        if (app.window.isVisible && !app.musicPinned && !app.picker) {
+            app.musicPinned = YES;
+        } else if (app.window.isVisible || app.picker) {
+            [app dismissMusic];
+        } else {
+            [app showMusic];
+        }
     };
 
     self.window = [[LoopWindow alloc] initWithContentRect:NSMakeRect(0, 0, PanelWidth, 220)
@@ -467,15 +478,28 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
 }
 
 - (void)showMusic {
+    self.musicPinned = YES;
+    [self presentMusicKeyed:YES];
+}
+
+- (void)presentMusicKeyed:(BOOL)keyed {
     if (!self.window.contentViewController) {
         self.window.contentViewController = self.controller;
         self.window.initialFirstResponder = self.controller.table;
     }
     [self.controller refresh];
-    [self presentWindow];
+    [self placeMusic];
+    [self.window orderFrontRegardless];
+    // A hovered list leaves the keyboard where it was.
+    if (keyed) [self.window makeKeyWindow];
+    self.pointerWasInside = [self containsPointer:NSEvent.mouseLocation];
 }
 
 - (void)dismissMusic {
+    self.musicPinned = NO;
+    self.musicHoverSince = self.musicLeftAt = nil;
+    // Resting on the button after closing it must not open the list again.
+    self.musicHoverArmed = !NSPointInRect(NSEvent.mouseLocation, self.focusWindow.musicButtonRect);
     NSOpenPanel *picker = self.picker;
     self.picker = nil;
     [picker cancel:nil];
@@ -484,13 +508,6 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     if (wasKey && NSApp.isActive) [self.focusWindow.window makeKeyWindow];
     // Explicit dismissal leaves Pomodoro open even when the pointer is over the list or another app.
     self.pointerWasInside = [self.focusWindow containsPointer:NSEvent.mouseLocation];
-}
-
-- (void)presentWindow {
-    [self placeMusic];
-    [self.window orderFrontRegardless];
-    [self.window makeKeyWindow];
-    self.pointerWasInside = [self containsPointer:NSEvent.mouseLocation];
 }
 
 - (BOOL)musicIsBusy {
@@ -507,10 +524,47 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     return right > left && top > bottom && NSPointInRect(point, NSMakeRect(left, bottom, right - left, top - bottom));
 }
 
+// The button, the list, and the strip between them, which the pointer crosses on its way.
+- (BOOL)pointerNearMusic:(NSPoint)point {
+    NSRect button = self.focusWindow.musicButtonRect, list = self.window.frame;
+    if (NSPointInRect(point, button)) return YES;
+    if (!self.window.isVisible) return NO;
+    if (NSPointInRect(point, list)) return YES;
+    CGFloat left = MIN(NSMaxX(list), NSMaxX(button)), right = MAX(NSMinX(list), NSMinX(button));
+    CGFloat bottom = MIN(NSMinY(list), NSMinY(button)), top = MAX(NSMaxY(list), NSMaxY(button));
+    return right > left && NSPointInRect(point, NSMakeRect(left, bottom, right - left, top - bottom));
+}
+
+// Resting on the music button opens the list; leaving the button and the list closes a list that was not clicked.
+- (void)checkMusicHover:(NSPoint)point {
+    BOOL onButton = NSPointInRect(point, self.focusWindow.musicButtonRect);
+    if (!onButton) self.musicHoverArmed = YES;
+    if (!self.window.isVisible) {
+        if (!onButton || !self.musicHoverArmed || LoopScreenshotInProgress()) {
+            self.musicHoverSince = nil;
+        } else if (!self.musicHoverSince) {
+            self.musicHoverSince = NSDate.date;
+        } else if (-self.musicHoverSince.timeIntervalSinceNow >= MusicHoverDelay) {
+            self.musicHoverSince = nil;
+            self.musicPinned = NO;
+            [self presentMusicKeyed:NO];
+        }
+        return;
+    }
+    if (self.musicPinned || [self pointerNearMusic:point]) {
+        self.musicLeftAt = nil;
+    } else if (!self.musicLeftAt) {
+        self.musicLeftAt = NSDate.date;
+    } else if (-self.musicLeftAt.timeIntervalSinceNow >= MusicLeaveDelay && !NSEvent.pressedMouseButtons) {
+        [self dismissMusic];
+    }
+}
+
 - (void)checkFocusPointer {
     LoopFocusWindow *focus = self.focusWindow;
     if (!focus.window.isVisible || [self musicIsBusy]) return;
     NSPoint point = NSEvent.mouseLocation;
+    [self checkMusicHover:point];
     if ([self containsPointer:point]) {
         self.pointerWasInside = YES;
     } else if (self.pointerWasInside && ![focus preventsPointerCloseAtPoint:point] && !LoopScreenshotInProgress()) {
@@ -572,6 +626,7 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
 
 - (void)showFocusWindow:(NSDictionary *)state {
     self.focusPresentation = state[@"presentation"];
+    self.musicHoverArmed = !NSPointInRect(NSEvent.mouseLocation, self.focusWindow.musicButtonRect);
     NSWindow *window = self.focusWindow.window;
     BOOL wasVisible = window.isVisible;
     [self.focusWindow showTab:[state[@"show"] integerValue] atAnchor:NSRectFromString(state[@"anchor"])];
@@ -631,7 +686,8 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
             [app.channel send:@{@"command": @"add", @"path": path}];
         }
         app.picker = nil;
-        [app presentWindow];
+        app.musicPinned = YES;
+        [app presentMusicKeyed:YES];
     }];
 }
 
