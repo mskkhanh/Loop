@@ -60,6 +60,7 @@ static NSRect CocoaRect(CGRect rect) {
 
 @interface LoopEmoji ()
 - (CGEventRef)handle:(CGEventRef)event type:(CGEventType)type;
+- (void)anchorAttempt:(NSUInteger)attempt session:(NSUInteger)session;
 @end
 
 static CGEventRef TapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
@@ -85,6 +86,7 @@ static CGEventRef TapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     NSRect _caret;
     NSMutableSet<NSNumber *> *_heldKeys;  // keys whose press was taken: their repeats and their release are taken too
     NSMutableSet<NSNumber *> *_openedApps;
+    NSMutableSet<NSNumber *> *_withoutCaret;  // apps that did not give a caret even after the accessibility tree was asked for
 }
 
 - (instancetype)initWithIndexURL:(NSURL *)url {
@@ -96,6 +98,7 @@ static CGEventRef TapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     _keyword = [NSMutableString string];
     _heldKeys = [NSMutableSet set];
     _openedApps = [NSMutableSet set];
+    _withoutCaret = [NSMutableSet set];
     _items = @[];
     _palette = [LoopEmojiPalette new];
     __weak LoopEmoji *weakSelf = self;
@@ -340,64 +343,127 @@ static CGEventRef TapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     if (_anchored) [_palette showItems:_items selected:_selected];
 }
 
+// Finds where the box goes. Chrome and Electron apps give out the caret only after they are asked to build their accessibility
+// tree, which takes a moment, so the first time in such an app the caret is looked for a few times before the box shows.
 - (void)anchor {
+    [self anchorAttempt:0 session:_session];
+}
+
+- (void)anchorAttempt:(NSUInteger)attempt session:(NSUInteger)session {
+    if (!_active || _session != session) return;
+    static const double Delays[] = {0.15, 0.3, 0.6};
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    NSNumber *pid = @(front.processIdentifier);
     NSRect caret;
-    if (![self readCaret:&caret]) {
-        // Chrome and Electron apps give out the caret only when asked to build their accessibility tree. That is asked once per app.
-        if (front && ![_openedApps containsObject:@(front.processIdentifier)]) {
-            [_openedApps addObject:@(front.processIdentifier)];
-            AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
-            AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
-            CFRelease(app);
-        }
+    if ([self readCaret:&caret application:front.processIdentifier]) {
+        [_withoutCaret removeObject:pid];
+        [self showAt:caret];
+        return;
+    }
+    BOOL known = [_withoutCaret containsObject:pid];   // this app did not give a caret before: do not make the user wait again
+    if (attempt == 0 && front && ![_openedApps containsObject:pid]) {
+        [_openedApps addObject:pid];
+        AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
+        AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+        CFRelease(app);
+    }
+    if (!known && attempt < sizeof Delays / sizeof Delays[0]) {
+        __weak LoopEmoji *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(Delays[attempt] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf anchorAttempt:attempt + 1 session:session];
+        });
+        return;
+    }
+    if (pid) [_withoutCaret addObject:pid];
+    // No caret: the focused field, when it is a small one (a text box), or else the mouse pointer.
+    NSRect field;
+    if ([self readFocusedField:&field application:front.processIdentifier] && field.size.height < 90) {
+        caret = NSMakeRect(NSMinX(field) + 10, NSMinY(field), 0, NSHeight(field));
+    } else {
         NSPoint mouse = NSEvent.mouseLocation;
         caret = NSMakeRect(mouse.x, mouse.y - 10, 0, 20);
     }
+    [self showAt:caret];
+}
+
+- (void)showAt:(NSRect)caret {
     _caret = caret;
     _anchored = YES;
     [_palette showItems:_items selected:_selected nearCaret:_caret];
 }
 
-// The caret of the focused text field, from the accessibility API. Many apps do not give it.
-- (BOOL)readCaret:(NSRect *)caret {
-    BOOL found = NO;
+// The focused element of the app in front (the caller releases it, NULL when there is none). Asking the app itself works in more apps than asking the whole system.
+- (AXUIElementRef)newFocusedElement:(pid_t)pid {
+    CFTypeRef focused = NULL;
+    if (pid > 0) {
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(app, 0.15f);
+        AXError error = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, &focused);
+        CFRelease(app);
+        if (error == kAXErrorSuccess && focused) return (AXUIElementRef)focused;
+    }
     AXUIElementRef system = AXUIElementCreateSystemWide();
     AXUIElementSetMessagingTimeout(system, 0.15f);
-    CFTypeRef focused = NULL;
-    if (AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute, &focused) == kAXErrorSuccess && focused) {
-        AXUIElementRef element = (AXUIElementRef)focused;
-        AXUIElementSetMessagingTimeout(element, 0.15f);
-        CFTypeRef selection = NULL;
-        CFRange range = CFRangeMake(0, 0);
-        if (AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute, &selection) == kAXErrorSuccess && selection) {
-            if (AXValueGetValue((AXValueRef)selection, kAXValueTypeCFRange, &range)) {
-                // The caret itself, then the character before it (the right edge of that is the caret).
-                for (int attempt = 0; attempt < 2 && !found; attempt++) {
-                    if (attempt == 1 && range.location == 0) break;
-                    CFRange wanted = attempt == 0 ? CFRangeMake(range.location, 0) : CFRangeMake(range.location - 1, 1);
-                    AXValueRef wantedValue = AXValueCreate(kAXValueTypeCFRange, &wanted);
-                    CFTypeRef bounds = NULL;
-                    if (AXUIElementCopyParameterizedAttributeValue(element, kAXBoundsForRangeParameterizedAttribute,
-                                                                   wantedValue, &bounds) == kAXErrorSuccess && bounds) {
-                        CGRect rect = CGRectZero;
-                        if (AXValueGetValue((AXValueRef)bounds, kAXValueTypeCGRect, &rect) &&
-                            rect.size.height > 0 && rect.size.height < 300 && !(rect.origin.x == 0 && rect.origin.y == 0)) {
-                            if (attempt == 1) rect.origin.x += rect.size.width;
-                            rect.size.width = 0;
-                            *caret = CocoaRect(rect);
-                            found = YES;
-                        }
-                        CFRelease(bounds);
-                    }
-                    CFRelease(wantedValue);
-                }
-            }
-            CFRelease(selection);
-        }
-        CFRelease(focused);
-    }
+    AXError error = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute, &focused);
     CFRelease(system);
+    return error == kAXErrorSuccess && focused ? (AXUIElementRef)focused : NULL;
+}
+
+// The frame of the focused element, in screen coordinates with the origin at the bottom left.
+- (BOOL)readFocusedField:(NSRect *)frame application:(pid_t)pid {
+    AXUIElementRef element = [self newFocusedElement:pid];
+    if (!element) return NO;
+    BOOL found = NO;
+    CFTypeRef position = NULL, size = NULL;
+    CGPoint origin = CGPointZero;
+    CGSize extent = CGSizeZero;
+    if (AXUIElementCopyAttributeValue(element, kAXPositionAttribute, &position) == kAXErrorSuccess && position &&
+        AXUIElementCopyAttributeValue(element, kAXSizeAttribute, &size) == kAXErrorSuccess && size &&
+        AXValueGetValue((AXValueRef)position, kAXValueTypeCGPoint, &origin) &&
+        AXValueGetValue((AXValueRef)size, kAXValueTypeCGSize, &extent) && extent.height > 0) {
+        *frame = CocoaRect(CGRectMake(origin.x, origin.y, extent.width, extent.height));
+        found = YES;
+    }
+    if (position) CFRelease(position);
+    if (size) CFRelease(size);
+    CFRelease(element);
+    return found;
+}
+
+// The caret of the focused text field, from the accessibility API. Many apps do not give it.
+- (BOOL)readCaret:(NSRect *)caret application:(pid_t)pid {
+    BOOL found = NO;
+    AXUIElementRef element = [self newFocusedElement:pid];
+    if (!element) return NO;
+    AXUIElementSetMessagingTimeout(element, 0.15f);
+    CFTypeRef selection = NULL;
+    CFRange range = CFRangeMake(0, 0);
+    if (AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute, &selection) == kAXErrorSuccess && selection) {
+        if (AXValueGetValue((AXValueRef)selection, kAXValueTypeCFRange, &range)) {
+            // The caret itself, then the character before it (the right edge of that is the caret).
+            for (int attempt = 0; attempt < 2 && !found; attempt++) {
+                if (attempt == 1 && range.location == 0) break;
+                CFRange wanted = attempt == 0 ? CFRangeMake(range.location, 0) : CFRangeMake(range.location - 1, 1);
+                AXValueRef wantedValue = AXValueCreate(kAXValueTypeCFRange, &wanted);
+                CFTypeRef bounds = NULL;
+                if (AXUIElementCopyParameterizedAttributeValue(element, kAXBoundsForRangeParameterizedAttribute,
+                                                               wantedValue, &bounds) == kAXErrorSuccess && bounds) {
+                    CGRect rect = CGRectZero;
+                    if (AXValueGetValue((AXValueRef)bounds, kAXValueTypeCGRect, &rect) &&
+                        rect.size.height > 0 && rect.size.height < 300 && !(rect.origin.x == 0 && rect.origin.y == 0)) {
+                        if (attempt == 1) rect.origin.x += rect.size.width;
+                        rect.size.width = 0;
+                        *caret = CocoaRect(rect);
+                        found = YES;
+                    }
+                    CFRelease(bounds);
+                }
+                CFRelease(wantedValue);
+            }
+        }
+        CFRelease(selection);
+    }
+    CFRelease(element);
     return found;
 }
 
