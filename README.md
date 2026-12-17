@@ -50,6 +50,19 @@ Trong menu **…**, mở **Pomodoro…** (hoặc bấm chuột phải vào đồ
 - Bấm **Ctrl + Z** để chụp màn hình khi cửa sổ Pomodoro đang mở thì cửa sổ vẫn ở yên, nên chụp được cả nó.
 - Nếu đóng Loop giữa lúc đang đếm, lần mở sau Loop tiếp tục nếu chưa hết giờ.
 
+## Bảng emoji (gõ dấu hai chấm)
+
+Ở bất kỳ app nào, gõ **:** (đầu từ, sau khoảng trắng hoặc đầu dòng) thì hiện một bảng nền đen gần con trỏ với các emoji hay dùng. Gõ tiếp từ khóa thì bảng lọc ngay.
+
+- Gõ tiếng Việt có dấu hoặc không dấu đều được: `:sao`, `:cười`, `:cuoi`, `:tim`. Từ khóa tiếng Anh (`:star`, `:smile`) cũng được, xếp sau tiếng Việt.
+- Mũi tên **← → ↑ ↓** để chọn, **Enter** để thay `:từ khóa` bằng emoji, **Esc** để đóng. Bấm chuột vào một emoji cũng được. Gõ khoảng trắng, dấu câu hay xóa hết đến dấu `:` thì bảng tự đóng và Loop không chèn gì.
+- Mới gõ `:` thì bảng hiện các emoji dùng gần nhất, sau đó là bộ mặc định (⭐ ✅ 📌 ✍️ ✏️ 😀 …).
+- Chỉ có khoảng 500 emoji phổ biến nhất (danh sách ở `Tools/common-emoji.txt`, sau khi sửa chạy `python3 Tools/generate-emoji.py <thư mục dữ liệu>` như ghi trong tệp đó). Dữ liệu tên và từ khóa tiếng Việt lấy từ CLDR.
+- Không bật khi dấu `:` đứng ngay sau chữ ("Lưu ý:", "https:"), nên không làm phiền khi gõ văn bản.
+- Cần quyền **Trợ năng** (và **Giám sát đầu vào**) cho Loop trong Cài đặt macOS → Quyền riêng tư & Bảo mật. Lần đầu mở, macOS sẽ hỏi. Cấp xong là bảng chạy ngay, không cần mở lại Loop. Menu **…** có mục **Bảng emoji khi gõ :** để bật hoặc tắt (mặc định bật; dòng ghi "chờ quyền Trợ năng" nghĩa là macOS chưa cấp).
+- Tương thích OpenKey và các bộ gõ tiếng Việt khác: Loop đọc phím sau khi bộ gõ đã xử lý, nên thấy đúng chữ có dấu bộ gõ tạo ra. Khi chèn, Loop xóa `:từ khóa` bằng phím xóa rồi gõ emoji, các phím này không đi qua bộ gõ.
+- Vị trí bảng lấy từ con trỏ chữ qua Trợ năng. App nào không cho biết vị trí (một số app Chrome/Electron) thì bảng hiện cạnh con trỏ chuột.
+
 ## Build
 
 Cần macOS 13 trở lên và Xcode Command Line Tools.

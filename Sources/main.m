@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "LoopChannel.h"
+#import "LoopEmoji.h"
 #import "LoopBackground.h"
 #import "LoopFocus.h"
 #import "LoopFocusOverlay.h"
@@ -20,6 +21,7 @@ static const UInt32 LoopFocusStopHotKeyID = 4;
 @property (nonatomic, strong) LoopGuard *guard;
 @property (nonatomic, strong) LoopFocus *focus;
 @property (nonatomic, strong) LoopFocusOverlay *focusOverlay;
+@property (nonatomic, strong) LoopEmoji *emoji;
 @property (nonatomic, strong, nullable) NSTask *panel;
 @property (nonatomic, strong, nullable) NSTask *capture;
 @property (nonatomic, strong, nullable) LoopChannel *channel;
@@ -61,6 +63,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     [self.guard start];
     self.focus = [LoopFocus new];
     self.focusOverlay = [LoopFocusOverlay new];
+    self.emoji = [[LoopEmoji alloc] initWithIndexURL:[NSBundle.mainBundle URLForResource:@"Emoji" withExtension:@"tsv"]];
     self.statusItem = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
     NSImage *symbol = [NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:nil];
@@ -76,6 +79,8 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.focus.onChange = ^{ [weakSelf focusChanged]; };
     self.focus.onTick = ^{ [weakSelf showFocusTime]; };
     self.focusOverlay.onOpen = ^{ [weakSelf openFocusWindow]; };
+    self.emoji.onChange = ^{ [weakSelf sendState]; };
+    [self.emoji start];
     [self.focus resume];
     [self registerShortcuts];
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--show-panel"]) {
@@ -177,6 +182,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         @"current": self.playback.currentTrack.identifier ?: @"",
         @"mode": @(self.playback.repeatMode),
         @"message": self.playback.message ?: @"",
+        @"emoji": @(self.emoji.status),
     }];
 }
 
@@ -218,6 +224,9 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         [self.channel send:@{@"focus": self.focus.state}];
     } else if ([command hasPrefix:@"focus"]) {
         [self.focus handleCommand:request];
+    } else if ([command isEqual:@"emojiToggle"]) {
+        self.emoji.enabled = !self.emoji.enabled;
+        [self sendState];
     } else if ([command isEqual:@"capture"]) {
         [self beginCapture];
     } else if ([command isEqual:@"toggle"]) {
