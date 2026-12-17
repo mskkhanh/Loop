@@ -54,6 +54,8 @@ static NSString *PeriodMarks(NSArray<NSString *> *times) {
 // Mouse only, so showing a popover never moves the keyboard to a button.
 - (BOOL)acceptsFirstResponder { return NO; }
 - (BOOL)canBecomeKeyView { return NO; }
+// A hovered list is not the key window: the first click must still press the button.
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSEdgeInsets)alignmentRectInsets { return NSEdgeInsetsZero; }
 - (void)mouseEntered:(NSEvent *)event { self.contentTintColor = NSColor.labelColor; }
 - (void)mouseExited:(NSEvent *)event { self.contentTintColor = NSColor.tertiaryLabelColor; }
@@ -742,11 +744,24 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
         // Handle clicks on the calendar before AppKit dismisses the transient popover.
         if (event.window == parent && [_month handleClick:event]) return nil;
         [_popover close];
-    } else if (!_pinned) {
-        // A click in a hovered list keeps it, so its buttons can be used.
-        [self pinPopover];
+    } else {
+        NSView *view = [self viewForEvent:event];
+        if (event.type == NSEventTypeLeftMouseDown && [view isKindOfClass:NSButton.class] &&
+            [view.superview isKindOfClass:LoopEventRow.class]) {
+            // A row's button acts here, on the press: a hovered list is not the key window, and the click
+            // that would wake it never reached the button.
+            [(NSButton *)view performClick:nil];
+            return nil;
+        }
+        // Any other click in a hovered list keeps it.
+        if (!_pinned) [self pinPopover];
     }
     return event;
+}
+
+- (NSView *)viewForEvent:(NSEvent *)event {
+    NSView *root = _detail.window.contentView;
+    return [root hitTest:[root.superview convertPoint:event.locationInWindow fromView:nil]];
 }
 
 - (void)closePopover {
@@ -927,6 +942,7 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 - (void)editEvent:(NSButton *)sender {
     for (NSDictionary *event in _shownEvents) {
         if (![event[@"id"] isEqual:sender.identifier]) continue;
+        [self pinPopover];
         [self showForm:event];
         break;
     }
@@ -1000,6 +1016,8 @@ static NSStackView *EventPage(NSArray<NSView *> *views) {
 }
 
 - (void)deleteEvent:(NSButton *)sender {
-    _send(@{@"command": @"focusEventDelete", @"id": sender.identifier});
+    NSString *identifier = sender.identifier;
+    [self pinPopover];
+    _send(@{@"command": @"focusEventDelete", @"id": identifier});
 }
 @end
