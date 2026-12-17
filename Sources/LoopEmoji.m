@@ -10,6 +10,10 @@ static NSString *const RecentKey = @"Emoji.recent";
 static const int64_t OwnEvent = 0x4C4F4F50;
 static const NSUInteger MaxResults = 48;
 static const NSUInteger MaxQuery = 24;
+// Apps with their own ":" picker: Loop stays out of their way.
+static NSArray<NSString *> *AppsWithOwnPicker(void) {
+    return @[@"com.mskkhanh.note"];   // Note
+}
 
 static NSArray<NSString *> *DefaultEmoji(void) {
     return @[@"⭐", @"✅", @"📌", @"✍️", @"✏️", @"😀", @"😄", @"😂",
@@ -223,9 +227,17 @@ static CGEventRef TapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     return _active ? [self keyWhileActive:event code:code.intValue flags:flags] : [self keyWhileIdle:event];
 }
 
+// The app the key goes to, which is not the app in front when a panel takes the keys without activating its app.
+- (BOOL)hasOwnPicker:(CGEventRef)event {
+    pid_t pid = (pid_t)CGEventGetIntegerValueField(event, kCGEventTargetUnixProcessID);
+    NSRunningApplication *app = pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid]
+                                        : NSWorkspace.sharedWorkspace.frontmostApplication;
+    return app.bundleIdentifier && [AppsWithOwnPicker() containsObject:app.bundleIdentifier];
+}
+
 - (CGEventRef)keyWhileIdle:(CGEventRef)event {
     NSString *text = TypedText(event);
-    if ([text isEqualToString:@":"] && !_previousIsWord) {
+    if ([text isEqualToString:@":"] && !_previousIsWord && ![self hasOwnPicker:event]) {
         [self activate];
         _previousIsWord = NO;
         return event;

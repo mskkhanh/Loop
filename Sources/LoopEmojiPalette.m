@@ -1,7 +1,7 @@
 #import "LoopEmojiPalette.h"
 
 static const NSUInteger Columns = 8;
-static const CGFloat Cell = 40, Margin = 7, Gap = 5;
+static const CGFloat Cell = 28, Margin = 5, Gap = 2;
 
 @interface LoopEmojiGrid : NSView
 @property (nonatomic, copy) NSArray<NSString *> *items;
@@ -24,8 +24,8 @@ static const CGFloat Cell = 40, Margin = 7, Gap = 5;
 
 - (void)drawRect:(NSRect)dirty {
     [[NSColor colorWithWhite:0.09 alpha:0.97] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 yRadius:12] fill];
-    NSFont *font = [NSFont fontWithName:@"Apple Color Emoji" size:26] ?: [NSFont systemFontOfSize:26];
+    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:9 yRadius:9] fill];
+    NSFont *font = [NSFont fontWithName:@"Apple Color Emoji" size:18] ?: [NSFont systemFontOfSize:18];
     NSDictionary *attributes = @{NSFontAttributeName: font};
     for (NSUInteger i = 0; i < self.items.count; i++) {
         NSRect cell = NSMakeRect(Margin + (i % Columns) * Cell, Margin + (i / Columns) * Cell, Cell, Cell);
@@ -112,10 +112,11 @@ static const CGFloat Cell = 40, Margin = 7, Gap = 5;
     }
     NSRect room = screen.visibleFrame;
     CGFloat x = NSMinX(_caret) - Margin;
-    CGFloat y = NSMinY(_caret) - Gap - size.height;
-    if (y < NSMinY(room)) y = NSMaxY(_caret) + Gap;
     x = MAX(NSMinX(room) + 4, MIN(x, NSMaxX(room) - size.width - 4));
-    y = MAX(NSMinY(room) + 4, MIN(y, NSMaxY(room) - size.height - 4));
+    // A line in the lower half of the screen gets the box above it, a line in the upper half below it. Keeping the box on the
+    // screen only ever moves it away from the line, so it never covers what is being typed.
+    CGFloat y = center.y < NSMidY(room) ? MAX(NSMaxY(_caret) + Gap, NSMinY(room) + 4)
+                                        : MIN(NSMinY(_caret) - Gap, NSMaxY(room) - 4) - size.height;
     [_panel setFrame:NSMakeRect(x, y, size.width, size.height) display:YES];
     [_panel invalidateShadow];
 }

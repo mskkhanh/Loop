@@ -61,6 +61,7 @@ Trong menu **…**, mở **Pomodoro…** (hoặc bấm chuột phải vào đồ
 - Không bật khi dấu `:` đứng ngay sau chữ ("Lưu ý:", "https:"), nên không làm phiền khi gõ văn bản.
 - Cần quyền **Trợ năng** (và **Giám sát đầu vào**) cho Loop trong Cài đặt macOS → Quyền riêng tư & Bảo mật. Lần đầu mở, macOS sẽ hỏi. Cấp xong là bảng chạy ngay, không cần mở lại Loop. Menu **…** có mục **Bảng emoji khi gõ :** để bật hoặc tắt (mặc định bật; dòng ghi "chờ quyền Trợ năng" nghĩa là macOS chưa cấp).
 - Tương thích OpenKey và các bộ gõ tiếng Việt khác: Loop đọc phím sau khi bộ gõ đã xử lý, nên thấy đúng chữ có dấu bộ gõ tạo ra. Khi chèn, Loop xóa `:từ khóa` bằng phím xóa rồi gõ emoji, các phím này không đi qua bộ gõ.
+- Bảng nhỏ, hiện ngay sát dòng đang gõ: dòng ở nửa dưới màn hình thì bảng nằm phía trên, dòng ở nửa trên thì bảng nằm phía dưới, nên không che chữ đang gõ. Loop không bật trong app có bảng `:` riêng (Note, bundle id `com.mskkhanh.note`, danh sách `AppsWithOwnPicker` trong `LoopEmoji.m`).
 - Vị trí bảng lấy từ con trỏ chữ qua Trợ năng. App nào không cho biết vị trí (một số app Chrome/Electron) thì bảng hiện cạnh con trỏ chuột.
 
 ## Build
