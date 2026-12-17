@@ -1,4 +1,5 @@
 #import "LoopFocus.h"
+#import "LoopFocusFormat.h"
 #import <signal.h>
 #import <AppKit/AppKit.h>
 
@@ -12,6 +13,11 @@ static NSString *const PausedKey = @"Focus.paused";
 static NSString *const RemainingKey = @"Focus.remaining";
 static NSString *const TaskKey = @"Focus.task";
 static NSString *const HistoryKey = @"Focus.history";
+static NSString *const EventsKey = @"Focus.events";
+static NSString *const PreAlertKey = @"Focus.preAlert";
+static const NSTimeInterval PreAlertLead = 600;
+static NSString *const PillTaskKey = @"Focus.pillTask";
+static NSString *const PillClockKey = @"Focus.pillClock";
 
 static NSString *const PhaseIdle = @"idle";
 static NSString *const PhaseWork = @"work";
@@ -45,10 +51,12 @@ static NSString *WeekdayLabel(NSDate *date) {
     NSDate *_startedAt;
     NSDate *_endsAt;
     NSTimer *_timer;
+    NSTimer *_eventTimer;
     BOOL _observing;
     NSMutableSet<NSNumber *> *_knownPids;   // processes that were already there when the focus period began
     NSMutableDictionary<NSNumber *, NSDate *> *_attempts;
     NSString *_message;
+    NSNumber *_eventAdded;
     NSInteger _ticks;
     BOOL _paused;                 // the period keeps its phase, but the clock and the blocking are stopped
     NSTimeInterval _remaining;    // seconds left while paused
@@ -88,6 +96,13 @@ static NSString *WeekdayLabel(NSDate *date) {
 - (void)resume {
     [self refreshRuntime];
     [self changed];
+    [self checkEventsAtStartup:YES];
+    __weak LoopFocus *weakSelf = self;
+    _eventTimer = [NSTimer timerWithTimeInterval:10 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf checkEventsAtStartup:NO];
+    }];
+    _eventTimer.tolerance = 2;
+    [NSRunLoop.mainRunLoop addTimer:_eventTimer forMode:NSRunLoopCommonModes];
 }
 
 - (NSInteger)workMinutes {
@@ -106,6 +121,7 @@ static NSString *WeekdayLabel(NSDate *date) {
 }
 
 - (void)dealloc {
+    [_eventTimer invalidate];
     if (_observing) [NSWorkspace.sharedWorkspace removeObserver:self forKeyPath:@"runningApplications"];
 }
 
@@ -333,29 +349,121 @@ static NSString *WeekdayLabel(NSDate *date) {
 }
 
 - (NSDictionary *)statistics {
-    NSDictionary *history = [_defaults dictionaryForKey:HistoryKey];
     NSTimeInterval running = self.runningSeconds;
     NSCalendar *calendar = NSCalendar.currentCalendar;
+    NSDate *now = NSDate.date;
     NSMutableArray *days = [NSMutableArray array];
-    double week = 0, month = 0, total = 0;
-    NSInteger sessions = 0;
-    for (NSDictionary *day in history.allValues) {
-        if (![day isKindOfClass:NSDictionary.class]) continue;
-        total += [day[@"seconds"] doubleValue];
-        sessions += [day[@"sessions"] integerValue];
-    }
-    for (NSInteger back = 29; back >= 0; back--) {
-        NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:-back toDate:NSDate.date options:0];
+    double week = 0;
+    for (NSInteger back = 6; back >= 0; back--) {
+        NSDate *date = [calendar dateByAddingUnit:NSCalendarUnitDay value:-back toDate:now options:0];
         double seconds = [[self day:DayKey(date)][@"seconds"] doubleValue] + (back == 0 ? running : 0);
-        month += seconds;
-        if (back < 7) {
-            week += seconds;
-            [days addObject:@{@"label": WeekdayLabel(date), @"seconds": @(seconds)}];
+        week += seconds;
+        [days addObject:@{@"label": WeekdayLabel(date), @"seconds": @(seconds)}];
+    }
+    NSDictionary *today = [self day:DayKey(now)];
+    return @{@"days": days, @"today": days.lastObject[@"seconds"], @"week": @(week),
+             @"sessionsToday": today[@"sessions"] ?: @0};
+}
+
+#pragma mark Events
+
+- (NSArray<NSDictionary *> *)events {
+    return [_defaults arrayForKey:EventsKey] ?: @[];
+}
+
+// On unless switched off.
+- (BOOL)preAlert { return [_defaults objectForKey:PreAlertKey] == nil || [_defaults boolForKey:PreAlertKey]; }
+
+- (void)checkEventsAtStartup:(BOOL)startup {
+    [self checkEventsAt:NSDate.date startup:startup];
+}
+
+// An event is announced ten minutes ahead ("pre") and again when it is due ("fired").
+- (void)checkEventsAt:(NSDate *)now startup:(BOOL)startup {
+    NSArray *events = self.events;
+    NSMutableArray *updated = [NSMutableArray array];
+    NSMutableArray *due = [NSMutableArray array];
+    for (NSDictionary *stored in events) {
+        if (![stored isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *event = stored;
+        NSDate *date = LoopEventDate(event[@"date"], event[@"time"]);
+        if (!date) {
+            [updated addObject:event];
+            continue;
+        }
+        NSTimeInterval late = [now timeIntervalSinceDate:date];
+        BOOL fired = [event[@"fired"] boolValue];
+        if (!fired && late >= 0) {
+            NSMutableDictionary *copy = [event mutableCopy];
+            copy[@"fired"] = @YES;
+            event = copy;
+            if (!startup || late <= 600) [due addObject:event];
+        } else if (!fired && late >= -PreAlertLead && ![event[@"pre"] boolValue] && self.preAlert) {
+            NSMutableDictionary *copy = [event mutableCopy];
+            copy[@"pre"] = @YES;
+            event = copy;
+            // Minutes left, rounded up; only the copy handed to the overlay carries it.
+            copy = [event mutableCopy];
+            copy[@"early"] = @((NSInteger)ceil(-late / 60));
+            [due addObject:copy];
+        }
+        [updated addObject:event];
+    }
+    if (![events isEqual:updated]) {
+        [_defaults setObject:updated forKey:EventsKey];
+        [self changed];
+    }
+    [due sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:YES],
+                                [NSSortDescriptor sortDescriptorWithKey:@"time" ascending:YES]]];
+    if (self.onEventDue) for (NSDictionary *event in due) self.onEventDue(event);
+}
+
+- (BOOL)saveEvent:(NSDictionary *)request updating:(BOOL)updating {
+    NSMutableArray<NSDictionary *> *events = [self.events mutableCopy];
+    if (!updating && events.count >= 200) {
+        _message = @"Chỉ lưu tối đa 200 sự kiện.";
+        return NO;
+    }
+    NSString *day = request[@"date"], *time = request[@"time"];
+    NSString *title = request[@"title"], *notes = @"";
+    NSDate *date = LoopEventDate(day, time);
+    if (!date) {
+        _message = @"Nhập giờ theo dạng HH:mm.";
+        return NO;
+    }
+    if (![title isKindOfClass:NSString.class]) return NO;
+    title = [title stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!title.length) {
+        _message = @"Nhập tên sự kiện.";
+        return NO;
+    }
+    NSString *identifier = updating ? request[@"id"] : NSUUID.UUID.UUIDString;
+    // Adding within the current minute still allows its reminder.
+    BOOL fired = date.timeIntervalSinceNow <= (updating ? 0 : -60);
+    // Saved with ten minutes or less to go, there is nothing left to announce ahead.
+    BOOL pre = date.timeIntervalSinceNow <= PreAlertLead;
+    NSUInteger index = NSNotFound;
+    if (updating) {
+        index = [events indexOfObjectPassingTest:^BOOL(NSDictionary *event, NSUInteger i, BOOL *stop) {
+            return [event[@"id"] isEqual:identifier];
+        }];
+        if (index == NSNotFound) {
+            _message = @"Không tìm thấy sự kiện.";
+            return NO;
+        }
+        NSDictionary *previous = events[index];
+        notes = previous[@"notes"] ?: @"";
+        if ([previous[@"date"] isEqual:day] && [previous[@"time"] isEqual:time]) {
+            if ([previous[@"fired"] boolValue]) fired = YES;
+            if ([previous[@"pre"] boolValue]) pre = YES;
         }
     }
-    NSDictionary *today = [self day:DayKey(NSDate.date)];
-    return @{@"days": days, @"today": days.lastObject[@"seconds"], @"week": @(week), @"month": @(month),
-             @"total": @(total + running), @"sessions": @(sessions), @"sessionsToday": today[@"sessions"] ?: @0};
+    NSDictionary *event = @{@"id": identifier, @"date": day, @"time": time,
+                            @"title": LoopTruncate(title, 60), @"notes": notes, @"fired": @(fired), @"pre": @(pre)};
+    if (updating) events[index] = event;
+    else [events addObject:event];
+    [_defaults setObject:events forKey:EventsKey];
+    return YES;
 }
 
 #pragma mark Commands and state
@@ -370,10 +478,16 @@ static NSString *WeekdayLabel(NSDate *date) {
     return [_defaults stringForKey:TaskKey] ?: @"";
 }
 
+- (BOOL)pillTask { return [_defaults boolForKey:PillTaskKey]; }
+- (BOOL)pillClock { return [_defaults boolForKey:PillClockKey]; }
+
 - (NSDictionary *)state {
-    return @{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
+    NSMutableDictionary *state = [@{@"phase": _phase, @"paused": @(_paused), @"remaining": @(_paused ? _remaining : 0), @"startedAt": @(_startedAt.timeIntervalSince1970), @"endsAt": @(_endsAt.timeIntervalSince1970),
              @"work": @(self.workMinutes), @"break": @(self.breakMinutes), @"apps": self.apps,
-             @"task": self.task, @"stats": self.statistics, @"message": _message ?: @""};
+             @"task": self.task, @"stats": self.statistics, @"message": _message ?: @"",
+             @"events": self.events, @"pillTask": @(self.pillTask), @"pillClock": @(self.pillClock), @"preAlert": @(self.preAlert)} mutableCopy];
+    state[@"eventAdded"] = _eventAdded;
+    return state;
 }
 
 - (void)handleCommand:(NSDictionary *)request {
@@ -391,8 +505,27 @@ static NSString *WeekdayLabel(NSDate *date) {
     } else if ([command isEqual:@"focusTask"]) {
         // Typed one key at a time, so it is stored without sending the whole state back.
         NSString *task = request[@"task"];
-        if ([task isKindOfClass:NSString.class]) [_defaults setObject:[task substringToIndex:MIN(task.length, 80)] forKey:TaskKey];
+        if ([task isKindOfClass:NSString.class]) [_defaults setObject:LoopTruncate(task, 80) forKey:TaskKey];
+        if (self.onTick) self.onTick();
         return;
+    } else if ([command isEqual:@"focusPill"]) {
+        NSNumber *task = request[@"task"], *clock = request[@"clock"];
+        if ([task isKindOfClass:NSNumber.class]) [_defaults setBool:task.boolValue forKey:PillTaskKey];
+        if ([clock isKindOfClass:NSNumber.class]) [_defaults setBool:clock.boolValue forKey:PillClockKey];
+    } else if ([command isEqual:@"focusPreAlert"]) {
+        NSNumber *on = request[@"on"];
+        if ([on isKindOfClass:NSNumber.class]) [_defaults setBool:on.boolValue forKey:PreAlertKey];
+    } else if ([command isEqual:@"focusEventAdd"] || [command isEqual:@"focusEventUpdate"]) {
+        _eventAdded = @([self saveEvent:request updating:[command isEqual:@"focusEventUpdate"]]);
+        [self changed];
+        _eventAdded = nil;
+        return;
+    } else if ([command isEqual:@"focusEventDelete"]) {
+        NSString *identifier = request[@"id"];
+        if (![identifier isKindOfClass:NSString.class]) return;
+        NSMutableArray *events = [self.events mutableCopy];
+        for (NSDictionary *event in self.events) if ([event[@"id"] isEqual:identifier]) [events removeObject:event];
+        [_defaults setObject:events forKey:EventsKey];
     } else if ([command isEqual:@"focusAddApps"]) {
         NSArray *paths = request[@"paths"];
         if ([paths isKindOfClass:NSArray.class]) {
