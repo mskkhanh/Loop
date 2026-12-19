@@ -449,6 +449,11 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     NSMenuItem *settings = [menu addItemWithTitle:@"Tiến trình nền…"
                                         action:@selector(openBackgroundSettings) keyEquivalent:@""];
     settings.target = self;
+    NSInteger emoji = [self.state[@"emoji"] integerValue];   // 0 off, 1 on, 2 waiting for the macOS permission
+    NSMenuItem *emojiItem = [menu addItemWithTitle:emoji == 2 ? @"Bảng emoji khi gõ : (chờ quyền Trợ năng)" : @"Bảng emoji khi gõ :"
+                                            action:@selector(toggleEmoji) keyEquivalent:@""];
+    emojiItem.state = emoji ? NSControlStateValueOn : NSControlStateValueOff;
+    emojiItem.target = self;
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *restore = [menu addItemWithTitle:@"Khôi phục âm nền có sẵn"
                                          action:@selector(restoreSounds) keyEquivalent:@""];
@@ -463,6 +468,10 @@ static NSString *ModeSymbol(LoopRepeatMode mode) {
     _showingMenu = YES;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -1) inView:button];
     _showingMenu = NO;
+}
+
+- (void)toggleEmoji {
+    [self sendCommand:@{@"command": @"emojiToggle"}];
 }
 
 - (void)openFocus {

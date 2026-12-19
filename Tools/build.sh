@@ -11,14 +11,16 @@ cp Resources/Info.plist "$app/Contents/Info.plist"
 cp Resources/MenuInfo.plist "$menu/Contents/Info.plist"
 cp Resources/CaptureInfo.plist "$capture/Contents/Info.plist"
 cp Resources/Sounds/*.wav "$app/Contents/Resources/Sounds/"
+cp Resources/Emoji.tsv "$app/Contents/Resources/"
 
 flags=(
     -arch arm64 -arch x86_64 -mmacosx-version-min=13.0
     -fobjc-arc -O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations
 )
 
-xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox -framework Carbon \
+xcrun clang "${flags[@]}" -framework Cocoa -framework AudioToolbox -framework Carbon -framework ApplicationServices \
     Sources/main.m Sources/LoopBackground.m Sources/LoopGuard.m Sources/LoopFocus.m Sources/LoopFocusOverlay.m Sources/LoopAudio.m Sources/LoopChannel.m Sources/LoopPlayback.m \
+    Sources/LoopEmoji.m Sources/LoopEmojiIndex.m Sources/LoopEmojiPalette.m \
     -o "$app/Contents/MacOS/Loop"
 
 xcrun clang "${flags[@]}" -framework Cocoa -framework QuartzCore -framework UniformTypeIdentifiers \
