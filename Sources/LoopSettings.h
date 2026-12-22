@@ -2,10 +2,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface LoopSettings : NSWindowController
-- (instancetype)initWithSend:(void (^)(NSDictionary *))send;
-- (void)refresh:(nullable NSArray<NSDictionary *> *)widgets rules:(nullable NSArray<NSDictionary *> *)rules
-       message:(nullable NSString *)message;
+@interface LoopSettings : NSStackView
+- (instancetype)initWithWidth:(CGFloat)width send:(void (^)(NSDictionary *))send;
+- (void)refresh:(NSDictionary *)state;
 @end
 
 NS_ASSUME_NONNULL_END

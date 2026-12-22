@@ -1,6 +1,14 @@
 #import "LoopPlayback.h"
 #import "LoopAudio.h"
 
+typedef NS_ENUM(NSInteger, LoopRepeatMode) {
+    LoopRepeatOff = 0,
+    LoopRepeatList,
+    LoopRepeatTrack,
+};
+
+static const LoopRepeatMode PlaybackMode = LoopRepeatTrack;
+
 static NSString *const PlaylistKey = @"Playlist";
 static NSString *const RepeatModeKey = @"RepeatMode";
 
@@ -47,9 +55,7 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
     _defaults = defaults;
     _bundle = bundle;
     _playlist = [NSMutableArray array];
-    [defaults registerDefaults:@{RepeatModeKey: @(LoopRepeatList)}];
-    NSInteger mode = [defaults integerForKey:RepeatModeKey];
-    _repeatMode = mode >= LoopRepeatOff && mode <= LoopRepeatTrack ? mode : LoopRepeatList;
+    [defaults setInteger:PlaybackMode forKey:RepeatModeKey];
 
     for (id entry in [defaults arrayForKey:PlaylistKey] ?: StandardSounds()) {
         if (![entry isKindOfClass:NSDictionary.class]) continue;
@@ -171,20 +177,13 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
     [self notify];
 }
 
-- (void)setRepeatMode:(LoopRepeatMode)repeatMode {
-    _repeatMode = repeatMode;
-    self.player.repeats = repeatMode == LoopRepeatTrack;
-    [self.defaults setInteger:repeatMode forKey:RepeatModeKey];
-    [self notify];
-}
-
 - (BOOL)startTrack:(LoopTrack *)track {
     NSURL *url = [self urlForTrack:track];
     if (!url) return NO;
     LoopAudio *candidate = [[LoopAudio alloc] initWithURL:url];
     if (!candidate) return NO;
 
-    candidate.repeats = self.repeatMode == LoopRepeatTrack;
+    candidate.repeats = PlaybackMode == LoopRepeatTrack;
     __weak LoopPlayback *weakSelf = self;
     candidate.didFinish = ^(LoopAudio *player, BOOL success) {
         [weakSelf finishedPlayer:player playingSuccessfully:success];
@@ -232,9 +231,9 @@ static NSArray<NSDictionary *> *StandardSounds(void) {
     [self clearPlayer];
     self.message = success ? nil : @"Bài vừa phát gặp lỗi.";
 
-    if (finished != NSNotFound && self.repeatMode != LoopRepeatTrack) {
+    if (finished != NSNotFound && PlaybackMode != LoopRepeatTrack) {
         NSUInteger count = self.playlist.count;
-        NSUInteger attempts = self.repeatMode == LoopRepeatList ? count : count - finished - 1;
+        NSUInteger attempts = PlaybackMode == LoopRepeatList ? count : count - finished - 1;
         for (NSUInteger offset = 1; offset <= attempts; offset++) {
             if ([self startTrack:self.playlist[(finished + offset) % count]]) break;
             self.message = @"Đã bỏ qua bài không mở được.";
