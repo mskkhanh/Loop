@@ -73,6 +73,8 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
         if (agent.closingPanel || LoopScreenshotInProgress()) return NO;
         return [agent showFocusTab:@(LoopFocusTabTimer)];
     };
+    self.focusOverlay.onNoteHover = ^{ [weakSelf sendMusicRequest:@{@"musicOpen": @YES}]; };
+    self.focusOverlay.onNoteClick = ^{ [weakSelf sendMusicRequest:@{@"musicToggle": @YES}]; };
     self.focusOverlay.onOpenStats = ^{ [weakSelf showFocusTab:@(LoopFocusTabStatistics)]; };
     self.focusOverlay.onFrameChange = ^(NSRect frame) {
         LoopAgent *agent = weakSelf;
@@ -259,6 +261,12 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     }
 }
 
+- (void)sendMusicRequest:(NSDictionary *)request {
+    if (LoopScreenshotInProgress() || self.capture.isRunning || self.closingPanel) return;
+    if (!self.panel.isRunning && ![self launchPanel]) return;
+    [self.channel send:request];
+}
+
 - (BOOL)showFocusTab:(NSNumber *)tab {
     return [self showFocus:@{@"show": tab}];
 }
@@ -323,6 +331,8 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
                 agent.focusOverlay.focusWindowOpen = NO;
                 if (NSIsEmptyRect(agent.focusOverlay.visiblePillFrame)) [agent closePanel];
             }
+        } else if (request[@"musicShown"]) {
+            agent.focusOverlay.musicOpen = [request[@"musicShown"] boolValue];
         } else if (request) {
             [agent receiveCommand:request];
         }
@@ -342,6 +352,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
             agent.closingPanel = NO;
             agent.pendingPresentation = nil;
             agent.focusOverlay.focusWindowOpen = NO;
+            agent.focusOverlay.musicOpen = NO;
             if (presentation) [agent showFocus:presentation];
             if (prepare) [agent prepareFocusPanel];
         });
@@ -359,6 +370,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
     self.closingPanel = NO;
     self.pendingPresentation = nil;
     self.focusOverlay.focusWindowOpen = NO;
+    self.focusOverlay.musicOpen = NO;
     [channel send:@{@"focus": self.focus.state, @"pillFrame": NSStringFromRect(self.focusOverlay.visiblePillFrame)}];
     return YES;
 }

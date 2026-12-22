@@ -8,6 +8,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Either button toggles the window.
 @property (nonatomic, copy, nullable) void (^onOpen)(void);
 @property (nonatomic, copy, nullable) BOOL (^onHoverOpen)(void);
+@property (nonatomic, copy, nullable) void (^onNoteHover)(void);
+@property (nonatomic, copy, nullable) void (^onNoteClick)(void);
+@property (nonatomic) BOOL musicOpen;
 // A double-click opens the Statistics tab in Settings. Option-double-click resets the clock position.
 @property (nonatomic, copy, nullable) void (^onOpenStats)(void);
 @property (nonatomic) BOOL focusWindowOpen;

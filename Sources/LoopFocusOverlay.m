@@ -3,8 +3,9 @@
 
 static NSString *const ClockPositionKey = @"Focus.clockPosition";
 static const CGFloat PillHeight = 20, PillPadding = 9, PillCornerRadius = 5;
+static const CGFloat NoteSize = 11;
 static NSString *const ClockSeparator = @".";   // between the time of day and the task
-static const NSTimeInterval HoverClickGrace = 0.6;
+static const NSTimeInterval HoverClickGrace = 0.6, MusicHoverDelay = 0.08;
 
 static NSRect FrameOnScreen(NSRect frame, NSRect bounds) {
     frame.size.width = MIN(NSWidth(frame), NSWidth(bounds));
@@ -49,6 +50,7 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 @interface LoopPillView : NSView
 @property (nonatomic, copy) void (^onRightClick)(void);
 @property (nonatomic, copy) void (^onClick)(void);
+@property (nonatomic, copy) void (^onNoteClick)(void);
 @property (nonatomic, copy) void (^onDoubleClick)(NSEventModifierFlags modifiers);
 @property (nonatomic, copy) void (^onHover)(void);
 @property (nonatomic, copy) void (^onDragStart)(void);
@@ -58,19 +60,27 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 @end
 
 @implementation LoopPillView {
-    BOOL _pressed;
+    BOOL _pressed, _pressedOnNote;
     NSPoint _mouseDownLocation, _mouseDownOrigin;
     NSInteger _clickCount;
     NSEventModifierFlags _clickModifiers;
 }
 
-// The label inside is not clickable: every click lands on the pill.
+// Keep the whole pill draggable, including the note.
 - (NSView *)hitTest:(NSPoint)point { return NSPointInRect(point, self.frame) ? self : nil; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)rightMouseDown:(NSEvent *)event { if (self.onRightClick) self.onRightClick(); }
+- (BOOL)pressIsOnNote:(NSEvent *)event {
+    return [self convertPoint:event.locationInWindow fromView:nil].x < LoopPillNoteWidth;
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    void (^click)(void) = [self pressIsOnNote:event] ? self.onNoteClick : self.onRightClick;
+    if (click) click();
+}
 
 - (void)mouseDown:(NSEvent *)event {
     _pressed = YES;
+    _pressedOnNote = [self pressIsOnNote:event];
     _dragging = NO;
     _mouseDownLocation = NSEvent.mouseLocation;
     _mouseDownOrigin = self.window.frame.origin;
@@ -101,6 +111,8 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     [self cancelPress];
     if (moved) {
         if (self.onMoved) self.onMoved();
+    } else if (_pressedOnNote) {
+        if (self.onNoteClick) self.onNoteClick();
     } else if (_clickCount == 2 && self.onDoubleClick) {
         self.onDoubleClick(_clickModifiers);
     } else if (_clickCount == 1 && !(_clickModifiers & NSEventModifierFlagOption) && self.onClick) {
@@ -147,14 +159,15 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 @implementation LoopFocusOverlay {
     NSPanel *_panel;
     LoopPillView *_pill;
+    NSImageView *_note;
     NSTextField *_label;
     NSPanel *_tipPanel;
     NSTextField *_tipLabel;
     NSTextField *_notesLabel;
     NSString *_title, *_task;
     BOOL _showTask, _showClock;
-    BOOL _hovering;
-    NSTimeInterval _hoverOpenedAt;
+    BOOL _hovering, _inNote, _inRest, _noteVisitHandled;
+    NSTimeInterval _hoverOpenedAt, _noteEnteredAt;
     NSTimer *_hoverTimer;
     NSTimer *_blinkTimer;
     NSMutableArray<NSDictionary *> *_events;
@@ -179,6 +192,7 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     __weak LoopFocusOverlay *weakSelf = self;
     _pill.onClick = ^{ [weakSelf click]; };
     _pill.onRightClick = _pill.onClick;
+    _pill.onNoteClick = ^{ [weakSelf clickNote]; };
     _pill.wantsLayer = YES;
     _pill.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.85].CGColor;
     _pill.layer.cornerRadius = PillCornerRadius;   // a rounded rectangle, not a capsule
@@ -192,13 +206,19 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     _panel.contentView = _pill;
     [_pill updateTrackingAreas];
 
+    _note = [[NSImageView alloc] initWithFrame:NSMakeRect(9, (PillHeight - NoteSize) / 2, NoteSize, NoteSize)];
+    _note.image = [NSImage imageWithSystemSymbolName:@"music.note" accessibilityDescription:@"Nhạc"];
+    _note.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:NoteSize weight:NSFontWeightMedium];
+    [self updateNoteTint];
+    [_pill addSubview:_note];
+
     _label = [NSTextField labelWithString:@""];
     _label.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
     _label.textColor = NSColor.whiteColor;
     _label.lineBreakMode = NSLineBreakByTruncatingTail;
     _label.alignment = NSTextAlignmentCenter;
     _label.autoresizingMask = NSViewWidthSizable;
-    _label.frame = NSMakeRect(0, 0, 100, 14);
+    _label.frame = NSMakeRect(LoopPillNoteWidth, 0, 100 - LoopPillNoteWidth - PillPadding, 14);
     [_pill addSubview:_label];
     _panel.accessibilityLabel = @"Đồng hồ Pomodoro";
 
@@ -247,6 +267,23 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     if (self.focusWindowOpen && _hoverOpenedAt &&
         NSProcessInfo.processInfo.systemUptime - _hoverOpenedAt < HoverClickGrace) return;
     if (self.onOpen) self.onOpen();
+}
+
+- (void)clickNote {
+    _noteVisitHandled = YES;
+    if (self.onNoteClick) self.onNoteClick();
+}
+
+- (void)updateNoteTint {
+    _note.contentTintColor = [NSColor colorWithWhite:1 alpha:(_inNote || self.musicOpen) ? 0.95 : 0.55];
+}
+
+- (void)setMusicOpen:(BOOL)open {
+    // Closing between hover ticks still handles the note under the pointer.
+    if (_musicOpen && !open && _panel.isVisible &&
+        NSPointInRect(NSEvent.mouseLocation, LoopPillNoteRect(_panel.frame))) _noteVisitHandled = YES;
+    _musicOpen = open;
+    [self updateNoteTint];
 }
 
 - (void)beginDrag {
@@ -327,15 +364,32 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
         _visiblePillFrame = frame;
         if (self.onFrameChange) self.onFrameChange(frame);
     }
-    if (_pill.isDragging) return;
-    BOOL inside = NSPointInRect(NSEvent.mouseLocation, frame);
-    if (inside == _hovering) return;
+    NSPoint point = NSEvent.mouseLocation;
+    BOOL inside = NSPointInRect(point, frame);
+    BOOL inNote = inside && NSPointInRect(point, LoopPillNoteRect(frame));
+    BOOL inRest = inside && !inNote;
+    BOOL enteredRest = inRest && !_inRest;
+    BOOL hoverChanged = inside != _hovering;
+    _inRest = inRest;
     _hovering = inside;
-    // Only one attempt per visit, including when the music panel or screenshot tool blocks it.
-    if (inside && !self.focusWindowOpen && !NSEvent.pressedMouseButtons && self.onHoverOpen && self.onHoverOpen()) {
-        _hoverOpenedAt = NSProcessInfo.processInfo.systemUptime;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (inNote != _inNote) {
+        _inNote = inNote;
+        _noteEnteredAt = now;
+        [self updateNoteTint];
     }
-    [self updateTaskTip];
+    if (!inNote) _noteVisitHandled = NO;
+    else if (self.musicOpen) _noteVisitHandled = YES;
+    if (_pill.isDragging) _noteEnteredAt = now;
+    if (!_pill.isDragging && !NSEvent.pressedMouseButtons) {
+        // A click or hover handles the note until the pointer leaves it.
+        if (inNote && !_noteVisitHandled && now - _noteEnteredAt >= MusicHoverDelay) {
+            _noteVisitHandled = YES;
+            if (self.onNoteHover) self.onNoteHover();
+        }
+        if (enteredRest && !self.focusWindowOpen && self.onHoverOpen && self.onHoverOpen()) _hoverOpenedAt = now;
+    }
+    if (hoverChanged) [self updateTaskTip];
 }
 
 - (void)updateTaskTip {
@@ -478,7 +532,7 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
 - (NSSize)idlePillSize {
     CGFloat width = [@"00:00" sizeWithAttributes:@{NSFontAttributeName: _label.font}].width;
-    return NSMakeSize(ceil(width) + 2 * PillPadding, PillHeight);
+    return NSMakeSize(ceil(width) + LoopPillNoteWidth + PillPadding, PillHeight);
 }
 
 - (NSRect)pillFrame {
@@ -499,12 +553,12 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     // Countdown ticks must keep the frame the user is dragging.
     if (_pill.isDragging) return;
     NSSize labelSize = _label.cell.cellSize;
-    NSRect frame = [self frameForPillSize:NSMakeSize(ceil(labelSize.width) + 2 * PillPadding, PillHeight)];
+    NSRect frame = [self frameForPillSize:NSMakeSize(ceil(labelSize.width) + LoopPillNoteWidth + PillPadding, PillHeight)];
     BOOL moved = !NSEqualRects(frame, _panel.frame);
     if (moved) [_panel setFrame:frame display:YES];
     CGFloat height = ceil(labelSize.height);
-    _label.frame = NSMakeRect(PillPadding, round((NSHeight(frame) - height) / 2),
-                              MAX(0, NSWidth(frame) - 2 * PillPadding), height);
+    _label.frame = NSMakeRect(LoopPillNoteWidth, round((NSHeight(frame) - height) / 2),
+                              MAX(0, NSWidth(frame) - LoopPillNoteWidth - PillPadding), height);
     [self checkMouse];
     if (moved && _tipPanel.isVisible) [self placeTip];
 }

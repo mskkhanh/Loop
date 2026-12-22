@@ -1,5 +1,11 @@
 #import <AppKit/AppKit.h>
 
+static const CGFloat LoopPillNoteWidth = 25;   // left padding, icon, and gap before the time
+
+static inline NSRect LoopPillNoteRect(NSRect pill) {
+    return NSMakeRect(NSMinX(pill), NSMinY(pill), LoopPillNoteWidth, NSHeight(pill));
+}
+
 // Today in the calendar and the countdown in the clock.
 static inline NSColor *LoopAccentColor(void) {
     return [NSColor colorWithSRGBRed:1 green:0.49 blue:0.11 alpha:1];

@@ -422,15 +422,28 @@ static NSString *FormatCompact(double seconds) {
     return right > left && top > bottom && NSPointInRect(point, NSMakeRect(left, bottom, right - left, top - bottom));
 }
 
+- (void)setPillFrame:(NSRect)frame {
+    _pillFrame = frame;
+    self.musicButton.hidden = !NSIsEmptyRect(frame);
+}
+
+- (BOOL)musicButtonHidden { return self.musicButton.hidden; }
+
 - (NSRect)musicButtonRect {
+    if (self.musicButtonHidden) return NSZeroRect;
     [self.window.contentView layoutSubtreeIfNeeded];
     return [self.window convertRectToScreen:[self.musicButton convertRect:self.musicButton.bounds toView:nil]];
 }
 
-- (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
-    return NSEvent.pressedMouseButtons || self.appPicker || self.minutesMenu || self.editingMinutes ||
-        // Typing the task does not hold the window: leaving it counts as Enter.
+- (BOOL)typingOutsideTaskAtPoint:(NSPoint)point {
+    return self.appPicker || self.minutesMenu || self.editingMinutes || self.minutesPrompt ||
         (LoopActiveFieldEditor(self.window) && !self.taskField.currentEditor) || [self.calendar preventsPointerCloseAtPoint:point];
+}
+
+- (BOOL)typingOutsideTask { return [self typingOutsideTaskAtPoint:NSEvent.mouseLocation]; }
+
+- (BOOL)preventsPointerCloseAtPoint:(NSPoint)point {
+    return NSEvent.pressedMouseButtons || [self typingOutsideTaskAtPoint:point];
 }
 
 #pragma mark Layout
@@ -711,13 +724,17 @@ static NSString *FormatCompact(double seconds) {
     [self.window close];
 }
 
+- (void)finishTaskEditing {
+    // Ending the edit takes in text an input method is still composing, and saves it.
+    if (self.taskField.currentEditor) [self.window makeFirstResponder:self.window.initialFirstResponder];
+}
+
 - (void)closeFromPointer {
     if (!self.taskField.currentEditor) {
         [self.window close];
         return;
     }
-    // Ending the edit first takes in text an input method is still composing, and saves it.
-    [self.window makeFirstResponder:self.window.initialFirstResponder];
+    [self finishTaskEditing];
     [self taskEntered];
 }
 
@@ -748,7 +765,10 @@ static NSString *FormatCompact(double seconds) {
         [self.window makeFirstResponder:self.window.initialFirstResponder];
     }
     NSStackView *iconRow = timer ? self.footer : self.settingsHeader;
-    if (![iconRow.arrangedSubviews containsObject:self.musicButton]) {
+    if (![iconRow.arrangedSubviews containsObject:self.settingsButton]) {
+        // The stack detaches hidden views, so remove the note from its old stack explicitly.
+        NSStackView *oldRow = timer ? self.settingsHeader : self.footer;
+        [oldRow removeArrangedSubview:self.musicButton];
         [self.musicButton removeFromSuperview];
         [self.settingsButton removeFromSuperview];
         if (timer) [iconRow insertArrangedSubview:self.musicButton atIndex:0];
