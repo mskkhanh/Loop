@@ -332,6 +332,7 @@ static OSStatus HandleLoopHotKey(EventHandlerCallRef handler, EventRef event, vo
                 if (NSIsEmptyRect(agent.focusOverlay.visiblePillFrame)) [agent closePanel];
             }
         } else if (request[@"musicShown"]) {
+            agent.focusOverlay.musicPinned = [request[@"musicPinned"] boolValue];
             agent.focusOverlay.musicOpen = [request[@"musicShown"] boolValue];
         } else if (request) {
             [agent receiveCommand:request];

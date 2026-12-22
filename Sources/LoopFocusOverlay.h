@@ -11,6 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onNoteHover)(void);
 @property (nonatomic, copy, nullable) void (^onNoteClick)(void);
 @property (nonatomic) BOOL musicOpen;
+// The list was clicked, so it stays; hovering the rest of the bar then does not open the window.
+@property (nonatomic) BOOL musicPinned;
+- (void)checkMouseAt:(NSPoint)point now:(NSTimeInterval)now;
 // A double-click opens the Statistics tab in Settings. Option-double-click resets the clock position.
 @property (nonatomic, copy, nullable) void (^onOpenStats)(void);
 @property (nonatomic) BOOL focusWindowOpen;

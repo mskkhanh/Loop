@@ -520,7 +520,7 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
     } else {
         self.musicPinned = YES;
         [self.window makeKeyWindow];
-        [self.channel send:@{@"musicShown": @YES}];
+        [self.channel send:@{@"musicShown": @YES, @"musicPinned": @(self.musicPinned)}];
     }
 }
 
@@ -543,7 +543,7 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
                 [weakSelf checkBarMusic];
             }];
         }
-        [self.channel send:@{@"musicShown": @YES}];
+        [self.channel send:@{@"musicShown": @YES, @"musicPinned": @(self.musicPinned)}];
     }
 }
 
@@ -590,7 +590,12 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
 
 // The button, the list, and the strip between them, which the pointer crosses on its way.
 - (BOOL)pointerNearMusic:(NSPoint)point {
-    NSRect button = self.musicAnchorRect, list = self.window.frame;
+    // The list hangs from the bar: while the pointer is anywhere on the bar the window gets its turn to switch.
+    if (self.musicAnchoredToBar && self.window.isVisible && [self pointer:point nearList:self.window.frame button:self.focusWindow.pillFrame]) return YES;
+    return [self pointer:point nearList:self.window.frame button:self.musicAnchorRect];
+}
+
+- (BOOL)pointer:(NSPoint)point nearList:(NSRect)list button:(NSRect)button {
     if (NSPointInRect(point, button)) return YES;
     if (!self.window.isVisible) return NO;
     if (NSPointInRect(point, list)) return YES;
@@ -735,7 +740,8 @@ static NSButton *IconButton(NSString *symbol, NSString *label, id target, SEL ac
         if (!wasVisible) [self.channel send:@{@"hidden": self.focusPresentation}];
         return;
     }
-    if (self.musicAnchoredToBar && self.window.isVisible && !self.musicPinned) [self dismissMusic];
+    // The list and the window would overlap below the bar, so the window wins, pinned or not.
+    if (self.musicAnchoredToBar && self.window.isVisible) [self dismissMusic];
     self.musicHoverArmed = !NSPointInRect(NSEvent.mouseLocation, self.focusWindow.musicButtonRect);
     [self.focusWindow showTab:[state[@"show"] integerValue] atAnchor:NSRectFromString(state[@"anchor"])];
     // This helper starts in the background, so macOS may refuse to bring it forward. Without this the window

@@ -5,7 +5,7 @@ static NSString *const ClockPositionKey = @"Focus.clockPosition";
 static const CGFloat PillHeight = 20, PillPadding = 9, PillCornerRadius = 5;
 static const CGFloat NoteSize = 11;
 static NSString *const ClockSeparator = @".";   // between the time of day and the task
-static const NSTimeInterval HoverClickGrace = 0.6, MusicHoverDelay = 0.08;
+static const NSTimeInterval HoverClickGrace = 0.6, MusicHoverDelay = 0.08, RestSwitchDelay = 0.25;
 
 static NSRect FrameOnScreen(NSRect frame, NSRect bounds) {
     frame.size.width = MIN(NSWidth(frame), NSWidth(bounds));
@@ -166,8 +166,8 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     NSTextField *_notesLabel;
     NSString *_title, *_task;
     BOOL _showTask, _showClock;
-    BOOL _hovering, _inNote, _inRest, _noteVisitHandled;
-    NSTimeInterval _hoverOpenedAt, _noteEnteredAt;
+    BOOL _hovering, _inNote, _inRest, _noteVisitHandled, _restVisitHandled;
+    NSTimeInterval _hoverOpenedAt, _noteEnteredAt, _restEnteredAt;
     NSTimer *_hoverTimer;
     NSTimer *_blinkTimer;
     NSMutableArray<NSDictionary *> *_events;
@@ -359,12 +359,16 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
 
 // The same as the tracking area, in case macOS does not deliver the enter and exit events to this panel.
 - (void)checkMouse {
+    [self checkMouseAt:NSEvent.mouseLocation now:NSProcessInfo.processInfo.systemUptime];
+}
+
+// The pointer and the clock are parameters so that a path across the bar can be replayed.
+- (void)checkMouseAt:(NSPoint)point now:(NSTimeInterval)now {
     NSRect frame = _panel.isVisible ? _panel.frame : NSZeroRect;
     if (!NSEqualRects(frame, _visiblePillFrame)) {
         _visiblePillFrame = frame;
         if (self.onFrameChange) self.onFrameChange(frame);
     }
-    NSPoint point = NSEvent.mouseLocation;
     BOOL inside = NSPointInRect(point, frame);
     BOOL inNote = inside && NSPointInRect(point, LoopPillNoteRect(frame));
     BOOL inRest = inside && !inNote;
@@ -372,7 +376,6 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     BOOL hoverChanged = inside != _hovering;
     _inRest = inRest;
     _hovering = inside;
-    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (inNote != _inNote) {
         _inNote = inNote;
         _noteEnteredAt = now;
@@ -380,6 +383,10 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
     }
     if (!inNote) _noteVisitHandled = NO;
     else if (self.musicOpen) _noteVisitHandled = YES;
+    if (enteredRest) _restEnteredAt = now;
+    if (!inRest) _restVisitHandled = NO;
+    // A visit that starts while the window is open, a button is down, or a pinned list is up is not an attempt.
+    else if (enteredRest && (self.focusWindowOpen || NSEvent.pressedMouseButtons)) _restVisitHandled = YES;
     if (_pill.isDragging) _noteEnteredAt = now;
     if (!_pill.isDragging && !NSEvent.pressedMouseButtons) {
         // A click or hover handles the note until the pointer leaves it.
@@ -387,7 +394,15 @@ static NSRect DragFrame(NSRect frame, NSPoint point, NSArray<NSScreen *> *screen
             _noteVisitHandled = YES;
             if (self.onNoteHover) self.onNoteHover();
         }
-        if (enteredRest && !self.focusWindowOpen && self.onHoverOpen && self.onHoverOpen()) _hoverOpenedAt = now;
+        if (inRest && !_restVisitHandled) {
+            if (self.musicOpen && self.musicPinned) {
+                _restVisitHandled = YES;
+            } else if (now - _restEnteredAt >= (self.musicOpen ? RestSwitchDelay : 0)) {
+                // Crossing the bar on the way from the note to its list does not switch to the window.
+                _restVisitHandled = YES;
+                if (!self.focusWindowOpen && self.onHoverOpen && self.onHoverOpen()) _hoverOpenedAt = now;
+            }
+        }
     }
     if (hoverChanged) [self updateTaskTip];
 }
